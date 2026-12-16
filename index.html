@@ -191,6 +191,18 @@
     font-size:.78rem;
     font-weight:700;
   }
+  .ask-card{display:block;border-left:4px solid #3b82f6;}
+  .modal-body label.gratis-toggle{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;margin:10px 0;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);font-weight:700;cursor:pointer;}
+  .modal-body label.gratis-toggle:has(input:checked){border-color:#16a34a;background:rgba(34,197,94,.15);color:#16a34a;}
+  .tag-gratis{display:inline-block;margin-top:6px;font-size:.75rem;font-weight:700;padding:3px 10px;border-radius:999px;background:rgba(34,197,94,.15);color:#16a34a;}
+  .monto-btn{display:inline-block;margin:6px 6px 0 0;padding:8px 12px;min-height:36px;border:1px dashed var(--accent);border-radius:12px;background:none;color:var(--accent);font:inherit;font-size:.82rem;font-weight:700;cursor:pointer;}
+  .money-photo{display:block;max-width:100%;max-height:38vh;margin:0 auto 12px;border-radius:8px;}
+  .modal-body input.money{font-size:1.25rem;font-weight:700;}
+  .suggest-btn{width:100%;margin-top:10px;}
+  .ask-actions{display:flex;gap:6px;margin-top:10px;}
+  .ask-actions button{flex:1;padding:8px 6px;min-height:44px;font-size:.82rem;}
+  .tab-btn{position:relative;}
+  .tab-count{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:#dc2626;color:#fff;font-size:.68rem;line-height:18px;font-weight:700;}
   .spec-row{display:flex;align-items:center;background:var(--primary-light);}
   .spec-row .accordion-header{flex:1;min-width:0;}
   .icon-btn{color:var(--text);}
@@ -738,7 +750,19 @@ var ICONS = {
     else if(db.reembRules[key] === 'directo' || key.indexOf('doc:') === 0) db.reembRules[key] = 'isapre';
   }
 
+  // ---------- Atenciones gratis ----------
+  var GRATIS_MOTIVOS = ['Seguro escolar', 'Consultorio o Fonasa', 'Incluida en el plan', 'Control o vacuna', 'Otro'];
+  // Que la atención sea gratis cubre la consulta; remedios o exámenes pagados aparte siguen su reembolso normal
+  function isFreeDoc(doc, visit){
+    var k = kindOf(doc);
+    return !!(visit && visit.gratis) && (k === 'boleta' || k === 'boleta:consulta' || k === 'bono');
+  }
+  function freeReembolso(){
+    return { monto: 0, prev: { estado: 'na', fecha: '', monto: '' }, seg: { estado: 'na', fecha: '', monto: '' }, gratis: true };
+  }
+
   function defaultReembolso(person, type, visit, cat){
+    if(isFreeDoc({ type: type, cat: cat }, visit)) return freeReembolso();
     // Persona sin configurar: no sabemos si tiene seguro, así que se asume pendiente
     var segEstado = (person && person.seguro) || !isConfigured(person) ? 'pendiente' : 'na';
     return {
@@ -814,6 +838,7 @@ var ICONS = {
     }
     if(r.prev.estado === 'reembolsado' || r.seg.estado === 'reembolsado') return { label: 'Reembolsada', grupo: 'lista', cls: GRUPO_CLS.lista };
     if(r.prev.estado === 'rechazado' || r.seg.estado === 'rechazado') return { label: 'Rechazada', grupo: 'lista', cls: 'st-na' };
+    if(r.gratis) return { label: 'Gratis', grupo: 'lista', cls: GRUPO_CLS.lista };
     return { label: 'No se reembolsa', grupo: 'lista', cls: 'st-na' };
   }
 
@@ -869,6 +894,55 @@ var ICONS = {
     return '$' + Math.round(Number(n)).toLocaleString('es-CL');
   }
 
+  // Montos con punto de miles: "45.000" es 45000
+  function fmtMoneyInput(v){
+    var d = String(v === undefined || v === null ? '' : v).replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, 10);
+    return d.replace(/\B(?=(\d{3})+$)/g, '.');
+  }
+  function moneyVal(id){
+    var d = document.getElementById(id).value.replace(/\D/g, '');
+    return d === '' ? '' : Number(d);
+  }
+  function moneyInput(id, value, placeholder){
+    return '<input type="text" inputmode="numeric" autocomplete="off" class="money" id="' + id + '" value="' + fmtMoneyInput(value) + '" placeholder="' + placeholder + '">';
+  }
+  // En captura: el formato queda listo antes de que cualquier cálculo lea el campo
+  modalRoot.addEventListener('input', function(e){
+    var el = e.target;
+    if(!el.classList || !el.classList.contains('money')) return;
+    var right = el.value.slice(el.selectionEnd).replace(/\D/g, '').length;
+    el.value = fmtMoneyInput(el.value);
+    var pos = el.value.length;
+    while(right > 0 && pos > 0){ pos--; if(/\d/.test(el.value[pos])) right--; }
+    el.setSelectionRange(pos, pos);
+  }, true);
+
+  function montoLabel(type){ return type === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)'; }
+
+  // Sobre qué monto calcula cada uno: la previsión sobre el total, el seguro sobre lo que quedó
+  function refundBase(r, part, total){
+    return part === 'prev' ? Number(total) : Number(total) - (r.prev.estado === 'reembolsado' && hasVal(r.prev.monto) ? Number(r.prev.monto) : 0);
+  }
+  // Estimación según el último reembolso de la misma Isapre o seguro para el mismo tipo de boleta
+  function suggestRefund(person, doc, part, total){
+    if(!hasVal(total) || !Number(total)) return null;
+    var inst = part === 'prev' ? person.prevision : person.seguro;
+    if(!inst) return null;
+    var last = allBoletas().filter(function(it){
+      var r = it.doc.reembolso;
+      return it.doc.id !== doc.id && r && kindOf(it.doc) === kindOf(doc) &&
+        normName(part === 'prev' ? it.person.prevision : it.person.seguro) === normName(inst) &&
+        r[part].estado === 'reembolsado' && Number(r[part].monto) > 0 && Number(r.monto) > 0 && refundBase(r, part, r.monto) > 0;
+    }).sort(function(a, b){
+      return (b.doc.reembolso[part].fecha || b.visit.date || '').localeCompare(a.doc.reembolso[part].fecha || a.visit.date || '');
+    })[0];
+    if(!last) return null;
+    var lr = last.doc.reembolso;
+    var ratio = Math.min(1, Number(lr[part].monto) / refundBase(lr, part, lr.monto));
+    var monto = Math.round(refundBase(doc.reembolso, part, total) * ratio);
+    return monto > 0 ? { monto: monto, pct: Math.round(ratio * 100) } : null;
+  }
+
   function prevLabel(person){ return (person && person.prevision) ? person.prevision : 'Isapre/Fonasa'; }
   function segLabel(person){ return (person && person.seguro) ? person.seguro : 'Seguro'; }
 
@@ -884,6 +958,103 @@ var ICONS = {
   function todayStr(){
     var t = new Date();
     return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0');
+  }
+
+  // ---------- ¿Ya respondieron? ----------
+  var DIAS_PRIMERA = 7; // días desde el envío hasta la primera pregunta
+  var DIAS_REPETIR = 5; // si responde "Todavía no"
+
+  function addDays(dateStr, n){
+    var q = dateStr.split('-').map(Number);
+    var d = new Date(q[0], q[1] - 1, q[2] + n);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function askDate(part){ return part.avisar || (part.fecha ? addDays(part.fecha, DIAS_PRIMERA) : todayStr()); }
+
+  // Envíos que ya toca preguntar, del más antiguo al más nuevo
+  function dueAnswers(){
+    var out = [];
+    allBoletas().forEach(function(it){
+      ['prev', 'seg'].forEach(function(k){
+        var part = it.doc.reembolso && it.doc.reembolso[k];
+        if(part && part.estado === 'enviado' && askDate(part) <= todayStr()) out.push({ it: it, part: k, fecha: part.fecha || '' });
+      });
+    });
+    return out.sort(function(a, b){ return a.fecha.localeCompare(b.fecha); });
+  }
+
+  function renderAsk(){
+    var due = dueAnswers();
+    if(!due.length) return '';
+    return '<div class="section-title">¿Ya respondieron?</div>' + due.slice(0, 3).map(function(x){
+      var p = x.it.person, v = x.it.visit, doc = x.it.doc;
+      var who = x.part === 'prev' ? prevLabel(p) : segLabel(p);
+      var ds = daysSince(x.fecha);
+      var attrs = ' data-doc-id="' + doc.id + '" data-visit-id="' + v.id + '" data-person-id="' + p.id + '" data-part="' + x.part + '" type="button"';
+      return '<div class="card ask-card">' +
+        '<div class="card-title">' + esc(who) + (ds !== null ? ' · hace ' + ds + ' día' + (ds === 1 ? '' : 's') : '') + '</div>' +
+        '<div class="card-subtitle">' + esc([p.name, docTitle(doc, v), v.date ? formatDate(v.date) : '', doc.reembolso.monto ? fmtCLP(doc.reembolso.monto) : ''].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="ask-actions">' +
+          '<button class="btn-primary ask-btn" data-ans="si"' + attrs + '>Aprobado</button>' +
+          '<button class="btn-secondary ask-btn" data-ans="no"' + attrs + '>Rechazado</button>' +
+          '<button class="btn-secondary ask-btn" data-ans="aun"' + attrs + '>Todavía no</button>' +
+        '</div>' +
+      '</div>';
+    }).join('') + (due.length > 3 ? '<button class="btn-secondary" id="askAll" type="button" style="width:100%;margin-bottom:16px;">Ver los ' + due.length + ' en espera</button>' : '') +
+    '<div class="section-title">Personas</div>';
+  }
+
+  function answerAsk(btn){
+    var f = findDoc(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId);
+    if(!f || !f.doc.reembolso) return;
+    var k = btn.dataset.part;
+    if(btn.dataset.ans === 'si'){ openRecibirModal(f.person.id, f.visit.id, f.doc.id, k); return; }
+    var before = f.doc.reembolso[k];
+    if(btn.dataset.ans === 'no'){
+      if(!confirm('¿Marcar como rechazado por ' + (k === 'prev' ? prevLabel(f.person) : segLabel(f.person)) + '?')) return;
+      f.doc.reembolso[k] = { estado: 'rechazado', fecha: before.fecha, monto: '' };
+    } else {
+      f.doc.reembolso[k] = Object.assign({}, before, { avisar: addDays(todayStr(), DIAS_REPETIR) });
+    }
+    if(saveDB()) render();
+    else f.doc.reembolso[k] = before;
+  }
+
+  // Evento de calendario sin nombres ni datos médicos
+  function downloadReminder(who, dateStr){
+    var day = dateStr.replace(/-/g, '');
+    var stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    var title = ('Revisar reembolso en ' + who).replace(/[\\;,]/g, '\\$&').replace(/\s+/g, ' ');
+    var ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//DataMed//ES', 'BEGIN:VEVENT', 'UID:' + uid() + '@datamed', 'DTSTAMP:' + stamp,
+      'DTSTART:' + day + 'T100000', 'DTEND:' + day + 'T101500', 'SUMMARY:' + title, 'DESCRIPTION:Mira si ya respondieron y márcalo en DataMed.',
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + title, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n');
+    var url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'recordatorio-reembolso.ics';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 60000);
+  }
+
+  function openSentModal(who, dateStr){
+    modalRoot.innerHTML = '' +
+    '<div class="modal-overlay" id="modalOverlay">' +
+      '<div class="modal">' +
+        '<div class="modal-header">Enviado a ' + esc(who) + '</div>' +
+        '<div class="modal-body"><div class="card-subtitle" style="font-size:.95rem;">Desde el ' + formatDate(dateStr) + ' te preguntaré en Inicio si ya respondieron. Si quieres que también te avise el celular, agrégalo a tu calendario.</div></div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-secondary" id="sentCal" type="button">Agregar al calendario</button>' +
+          '<button class="btn-primary" id="modalCancel" type="button">Listo</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    bindModalShell();
+    document.getElementById('sentCal').addEventListener('click', function(){
+      downloadReminder(who, dateStr);
+      closeModal();
+    });
   }
 
   function isOpenEstado(e){ return e === 'pendiente' || e === 'enviado'; }
@@ -935,15 +1106,21 @@ var ICONS = {
     return '<span class="st st-' + e + '">' + txt + '</span>';
   }
 
-  function renderReembBlock(doc, person){
+  function renderReembBlock(doc, person, ids){
     var r = doc.reembolso;
     if(!r) return '<div class="reemb-block">Sin seguimiento de reembolso</div>';
+    if(r.gratis) return '<div class="reemb-block"><span class="tag-gratis">Atención gratis</span></div>';
     var copago = reembCopago(r);
     return '' +
     '<div class="reemb-block">' +
       (hasVal(r.monto) ? '<div class="reemb-line"><strong style="color:var(--text);">' + fmtCLP(r.monto) + '</strong>' + (copago !== null && reembRecuperado(r) > 0 ? ' · copago ' + fmtCLP(copago) : '') + '</div>' : '') +
       '<div class="reemb-line">' + esc(prevLabel(person)) + ': ' + estadoChip(r.prev, false, r, doc) + '</div>' +
       '<div class="reemb-line">' + esc(segLabel(person)) + ': ' + estadoChip(r.seg, true, r, doc) + '</div>' +
+      (r.historico ? '' :
+        (hasVal(r.monto) ? '' : '<button class="monto-btn" data-which="total"' + ids + ' type="button">+ Poner monto</button>') +
+        ['prev', 'seg'].filter(function(k){ return r[k].estado === 'reembolsado' && !hasVal(r[k].monto); }).map(function(k){
+          return '<button class="monto-btn" data-which="' + k + '"' + ids + ' type="button">+ ¿Cuánto devolvió ' + esc(k === 'prev' ? prevLabel(person) : segLabel(person)) + '?</button>';
+        }).join('')) +
     '</div>';
   }
 
@@ -1028,7 +1205,7 @@ var ICONS = {
           '<div class="reemb-who"><div class="avatar" style="background:' + colorForId(p.id) + ';width:24px;height:24px;font-size:.65rem;">' + initialsFor(p.name) + '</div>' + esc(p.name) + '</div>' +
           '<div class="card-subtitle" style="margin-top:2px;">' + formatDate(v.date) + (v.doctor ? ' · ' + esc(v.doctor) : '') + (v.specialty ? ' · ' + esc(v.specialty) : '') + (v.healthCenter ? ' · ' + esc(v.healthCenter) : '') + '</div>' +
           '<span class="doc-type-tag ' + doc.type + '">' + docFullLabel(doc) + '</span>' +
-          renderReembBlock(doc, p) +
+          renderReembBlock(doc, p, ids) +
           attachmentsLine(v, doc) +
         '</div>' +
       '</div>' +
@@ -1105,7 +1282,11 @@ var ICONS = {
     if(!f || !f.doc.reembolso) return;
     f.doc.reembolso[part].estado = 'enviado';
     f.doc.reembolso[part].fecha = todayStr();
-    if(saveDB()) render();
+    delete f.doc.reembolso[part].avisar;
+    if(saveDB()){
+      render();
+      openSentModal(part === 'prev' ? prevLabel(f.person) : segLabel(f.person), askDate(f.doc.reembolso[part]));
+    }
   }
 
   function findDoc(personId, visitId, docId){
@@ -1129,10 +1310,11 @@ var ICONS = {
         '<div class="modal-header">Respuesta de ' + esc(who) + '</div>' +
         '<div class="modal-body">' +
           '<div class="card-subtitle" style="margin-bottom:8px;">' + esc(f.person.name) + ' · ' + formatDate(f.visit.date) + (f.visit.specialty ? ' · ' + esc(f.visit.specialty) : '') + '</div>' +
-          (askMonto ? '<label for="q-total">' + (f.doc.type === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)') + ' <span style="font-weight:400;">(opcional)</span></label>' +
-            '<input type="number" inputmode="numeric" min="0" id="q-total" placeholder="Ej: 45000">' : '') +
-          '<label for="q-monto">¿Cuánto te reembolsó? ($)</label>' +
-          '<input type="number" inputmode="numeric" min="0" id="q-monto" placeholder="Ej: 25000">' +
+          (askMonto ? '<label for="q-total">' + montoLabel(f.doc.type) + ' <span style="font-weight:400;">(opcional)</span></label>' +
+            moneyInput('q-total', '', 'Ej: 45.000') : '') +
+          '<label for="q-monto">¿Cuánto te reembolsó? ($) <span style="font-weight:400;">(puedes dejarlo para después)</span></label>' +
+          moneyInput('q-monto', r[part].monto, 'Ej: 25.000') +
+          '<div id="q-suggest"></div>' +
         '</div>' +
         '<div class="modal-actions doc-type-grid">' +
           '<button class="btn-secondary" id="qRechazado" type="button">Fue rechazado</button>' +
@@ -1144,24 +1326,34 @@ var ICONS = {
     bindModalShell();
     setTimeout(function(){ var el = document.getElementById('q-monto'); if(el) el.focus(); }, 50);
 
+    function refreshSuggest(){
+      var box = document.getElementById('q-suggest');
+      var total = askMonto ? moneyVal('q-total') : r.monto;
+      var sug = suggestRefund(f.person, f.doc, part, total);
+      box.innerHTML = sug ? '<button class="btn-secondary suggest-btn" type="button">Usar ' + fmtCLP(sug.monto) + ' (' + sug.pct + '%, como la última vez)</button>' : '';
+      if(sug) box.firstChild.addEventListener('click', function(){
+        document.getElementById('q-monto').value = fmtMoneyInput(sug.monto);
+      });
+    }
+    if(askMonto) document.getElementById('q-total').addEventListener('input', refreshSuggest);
+    refreshSuggest();
+
     function applyTotal(){
-      var t = document.getElementById('q-total');
-      if(t && t.value !== '') r.monto = Number(t.value);
+      if(askMonto && moneyVal('q-total') !== '') r.monto = moneyVal('q-total');
     }
     document.getElementById('qGuardar').addEventListener('click', function(){
-      var m = document.getElementById('q-monto').value;
-      if(m === ''){ alert('Ingresa el monto reembolsado, o usa "Fue rechazado".'); return; }
+      var m = moneyVal('q-monto');
       var prevMonto = r.monto;
       applyTotal();
       var test = JSON.parse(JSON.stringify(r));
-      test[part].estado = 'reembolsado'; test[part].monto = Number(m);
+      test[part].estado = 'reembolsado'; test[part].monto = m;
       if(hasVal(test.monto) && reembRecuperado(test) > Number(test.monto)){
         r.monto = prevMonto;
         alert('Lo reembolsado supera el monto de la boleta. Revisa los montos.');
         return;
       }
       r[part].estado = 'reembolsado';
-      r[part].monto = Number(m);
+      r[part].monto = m;
       if(saveDB()){ closeModal(); render(); }
     });
     document.getElementById('qRechazado').addEventListener('click', function(){
@@ -1207,9 +1399,10 @@ var ICONS = {
       { type: 'recetas', label: 'Recetas', icon: 'pill' },
       { type: 'reembolsos', label: 'Boletas', icon: 'receipt' }
     ];
+    var due = dueAnswers().length;
     var html = '<nav class="tab-nav">' + tabs.map(function(tab){
       var active = view.type === tab.type ? ' active' : '';
-      return '<button class="tab-btn' + active + '" data-tab="' + tab.type + '" type="button"><span class="tab-icon">' + icon(tab.icon, 22) + '</span><span>' + tab.label + '</span></button>';
+      return '<button class="tab-btn' + active + '" data-tab="' + tab.type + '" type="button"><span class="tab-icon">' + icon(tab.icon, 22) + '</span><span>' + tab.label + '</span>' + (tab.type === 'reembolsos' && due ? '<span class="tab-count" aria-label="' + due + ' por revisar">' + due + '</span>' : '') + '</button>';
     }).join('') + '</nav>';
     tabNavEl.innerHTML = html;
   }
@@ -1229,11 +1422,11 @@ var ICONS = {
   }
 
   function renderHomeList(){
-    return normName(searchQ) ? renderSearchResults() : renderPeopleCards(sortPeople(db.people));
+    return normName(searchQ) ? renderSearchResults() : renderAsk() + renderPeopleCards(sortPeople(db.people));
   }
 
   function visitSearchText(v){
-    return normName([v.specialty, v.doctor, v.healthCenter, v.diagnosis, v.remedies, v.date ? formatDate(v.date) : '']
+    return normName([v.specialty, v.doctor, v.healthCenter, v.diagnosis, v.remedies, v.date ? formatDate(v.date) : '', v.gratis ? 'gratis ' + (v.gratisMotivo || '') : '']
       .concat((v.documents || []).map(docFullLabel)).join(' '));
   }
 
@@ -1516,6 +1709,7 @@ var ICONS = {
         '<div class="card-main">' +
           '<div class="card-title">' + icon('calendar', 14) + ' ' + dateDisplay + ' &middot; ' + icon('stethoscope', 14) + ' ' + doctorDisplay + (v.wasVisit === false ? ' <span class="doc-type-tag receta" style="margin-left:4px;">sin visita</span>' : '') + '</div>' +
           '<div class="card-subtitle">' + (v.healthCenter ? icon('building-2', 13) + ' ' + esc(v.healthCenter) + ' &middot; ' : '') + diagnosisPreview + '</div>' +
+          (v.gratis ? '<span class="tag-gratis">Gratis' + (v.gratisMotivo ? ' · ' + esc(v.gratisMotivo) : '') + '</span>' : '') +
         '</div>' +
         '<div class="card-actions">' +
           '<button class="icon-btn edit-visit-btn" data-visit-id="' + v.id + '" data-person-id="' + personId + '" aria-label="Editar registro" type="button">' + icon('pencil', 18) + '</button>' +
@@ -1560,6 +1754,12 @@ var ICONS = {
       img.addEventListener('click', function(e){
         e.stopPropagation();
         openDocFromBtn(img);
+      });
+    });
+    qa('.monto-btn').forEach(function(btn){
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        openMontoModal(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId, btn.dataset.which);
       });
     });
     qa('.stage-btn').forEach(function(btn){
@@ -1718,6 +1918,14 @@ var ICONS = {
   }
 
   function bindHomeList(){
+    qa('.ask-btn').forEach(function(btn){
+      btn.addEventListener('click', function(){ answerAsk(btn); });
+    });
+    var askAll = document.getElementById('askAll');
+    if(askAll) askAll.addEventListener('click', function(){
+      view = { type: 'reembolsos', filter: 'entramite' };
+      render();
+    });
     qa('.person-card').forEach(function(card){
       card.addEventListener('click', function(){
         view = { type: 'person', personId: card.dataset.personId };
@@ -1773,9 +1981,29 @@ var ICONS = {
   }
 
   // Pregunta el tipo de cada foto y, cuando todas lo tienen, las guarda
-  function classifyPhotos(target, photos, kinds, input){
+  function photoVisit(target){
+    var person = db.people.filter(function(p){ return p.id === target.personId; })[0];
+    var visit = target.mode === 'pending' ? target.draft : person && person.visits.filter(function(v){ return v.id === target.visitId; })[0];
+    return target.markGratis ? Object.assign({}, visit, { gratis: true }) : visit;
+  }
+
+  // Las boletas y bonos piden además el monto, con la foto a la vista
+  function classifyPhotos(target, photos, kinds, input, amounts){
+    amounts = (amounts || target.amounts || []).slice();
+    while(amounts.length < kinds.length){
+      var i = amounts.length;
+      if(isReembDoc(parseKind(kinds[i])) && !isFreeDoc(parseKind(kinds[i]), photoVisit(target))){
+        openAmountStep(photos[i], kinds[i], photos.length > 1 ? 'Foto ' + (i + 1) + ' de ' + photos.length : '', function(monto, gratis){
+          // Se anota aparte y se aplica a la atención recién al guardar, por si cancela
+          var next = gratis ? Object.assign({}, target, { markGratis: true }) : target;
+          classifyPhotos(next, photos, kinds, input, amounts.concat([monto]));
+        }, isFreeDoc(parseKind(kinds[i]), { gratis: true }));
+        return;
+      }
+      amounts.push('');
+    }
     if(kinds.length === photos.length){
-      finishPhotos(target, photos, kinds);
+      finishPhotos(target, photos, kinds, amounts);
       return;
     }
     openDocTypeChooser(photos, kinds.length, {
@@ -1783,10 +2011,10 @@ var ICONS = {
       onSelect: function(kind, all){
         var next = kinds.concat(kind);
         while(all && next.length < photos.length) next.push(kind);
-        classifyPhotos(target, photos, next, input);
+        classifyPhotos(target, photos, next, input, amounts);
       },
       onMore: function(){
-        currentPhotoTarget = Object.assign({}, target, { photos: photos, kinds: kinds });
+        currentPhotoTarget = Object.assign({}, target, { photos: photos, kinds: kinds, amounts: amounts });
         input.value = '';
         input.click();
       },
@@ -1797,13 +2025,62 @@ var ICONS = {
     });
   }
 
-  function finishPhotos(target, photos, kinds){
+  function openAmountStep(photo, kind, counter, onDone, canBeFree){
+    var k = parseKind(kind);
+    modalRoot.innerHTML = '' +
+    '<div class="modal-overlay" id="modalOverlay">' +
+      '<form class="modal" id="amountForm">' +
+        '<div class="modal-header">' + docFullLabel(k) + (counter ? ' <span style="font-weight:400;font-size:.85rem;">' + counter + '</span>' : '') + '</div>' +
+        '<div class="modal-body">' +
+          '<img class="money-photo" src="' + photo.dataUrl + '" alt="Foto de la boleta">' +
+          '<label for="a-monto">' + montoLabel(k.type) + '</label>' +
+          moneyInput('a-monto', '', 'Ej: 45.000') +
+          (canBeFree ? '<button class="btn-secondary" id="amountFree" type="button" style="width:100%;margin-top:10px;">La atención fue gratis</button>' : '') +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-secondary" id="amountSkip" type="button">Después</button>' +
+          '<button class="btn-primary" type="submit">Guardar monto</button>' +
+        '</div>' +
+      '</form>' +
+    '</div>';
+    document.getElementById('a-monto').focus();
+    if(canBeFree) document.getElementById('amountFree').addEventListener('click', function(){ onDone('', true); });
+    document.getElementById('amountSkip').addEventListener('click', function(){ onDone(''); });
+    document.getElementById('amountForm').addEventListener('submit', function(e){
+      e.preventDefault();
+      onDone(moneyVal('a-monto'));
+    });
+  }
+
+  // Completar un monto que quedó pendiente. which: 'total', 'prev' o 'seg'
+  function openMontoModal(personId, visitId, docId, which){
+    var f = findDoc(personId, visitId, docId);
+    if(!f || !f.doc.reembolso) return;
+    var r = f.doc.reembolso;
+    if(which !== 'total'){ openRecibirModal(personId, visitId, docId, which); return; }
+    openAmountStep(f.doc, kindOf(f.doc), '', function(monto){
+      if(monto === ''){ closeModal(); return; }
+      if(reembRecuperado(r) > monto){ alert('Ese monto es menor que lo ya reembolsado. Revísalo.'); return; }
+      var before = r.monto;
+      r.monto = monto;
+      if(saveDB()){ closeModal(); render(); }
+      else r.monto = before;
+    });
+  }
+
+  function finishPhotos(target, photos, kinds, amounts){
     var person = db.people.filter(function(p){ return p.id === target.personId; })[0];
     if(!person) return;
     var pending = target.mode === 'pending';
     var visit = pending ? target.draft : person.visits.filter(function(v){ return v.id === target.visitId; })[0];
     if(!visit) return;
-    var docs = photos.map(function(ph, i){ return makeDoc(ph.name, ph.dataUrl, kinds[i], person, visit); });
+    var wasGratis = visit.gratis;
+    if(target.markGratis) visit.gratis = true;
+    var docs = photos.map(function(ph, i){
+      var d = makeDoc(ph.name, ph.dataUrl, kinds[i], person, visit);
+      if(d.reembolso && !d.reembolso.gratis) d.reembolso.monto = amounts[i];
+      return d;
+    });
     if(pending){
       target.draft.pendingDocs = target.draft.pendingDocs.concat(docs);
       openVisitModal(target.personId, target.visitId, target.draft);
@@ -1812,6 +2089,7 @@ var ICONS = {
     var before = visit.documents || [];
     visit.documents = before.concat(docs);
     if(!saveDB()){
+      visit.gratis = wasGratis;
       visit.documents = before; // no cupo: que la pantalla no muestre algo que no quedó guardado
       closeModal();
       render();
@@ -1820,9 +2098,6 @@ var ICONS = {
     expandedVisits.add(visit.id);
     closeModal();
     render();
-    // Una sola boleta o bono: pasar directo a registrar el reembolso
-    var reemb = docs.filter(isReembDoc);
-    if(reemb.length === 1) openReembolsoModal(person.id, visit.id, reemb[0].id);
   }
   photoInput.addEventListener('change', handlePhotoInputChange);
   photoInputCamera.addEventListener('change', handlePhotoInputChange);
@@ -2072,7 +2347,9 @@ var ICONS = {
       date: visit && visit.date ? visit.date : '',
       diagnosis: visit ? (visit.diagnosis || '') : '',
       remedies: visit ? (visit.remedies || '') : '',
-      wasVisit: visit ? (visit.wasVisit !== false) : true
+      wasVisit: visit ? (visit.wasVisit !== false) : true,
+      gratis: visit ? !!visit.gratis : false,
+      gratisMotivo: visit ? (visit.gratisMotivo || '') : ''
     };
     var pendingDocs = (draft && draft.pendingDocs) ? draft.pendingDocs : [];
     var lockSpecialty = !!(draft && draft.lockSpecialty);
@@ -2107,6 +2384,16 @@ var ICONS = {
             '<input type="checkbox" id="f-wasVisit"' + (fieldVals.wasVisit ? ' checked' : '') + ' style="width:auto;">' +
             'Fue visita médica presencial' +
           '</label>' +
+          '<label class="gratis-toggle" for="f-gratis">' +
+            '<input type="checkbox" id="f-gratis"' + (fieldVals.gratis ? ' checked' : '') + ' style="width:auto;">' +
+            'Atención gratis' +
+          '</label>' +
+          '<div id="gratisWrap"' + (fieldVals.gratis ? '' : ' style="display:none;"') + '>' +
+            '<label for="f-gratisMotivo">¿Por qué fue gratis?</label>' +
+            '<select id="f-gratisMotivo"><option value="">Sin especificar</option>' + GRATIS_MOTIVOS.map(function(m){
+              return '<option value="' + m + '"' + (fieldVals.gratisMotivo === m ? ' selected' : '') + '>' + m + '</option>';
+            }).join('') + '</select>' +
+          '</div>' +
           '<label for="f-doctor">Doctor/a</label>' +
           '<input type="text" id="f-doctor" list="doctorList" value="' + esc(fieldVals.doctor) + '" placeholder="Nombre del doctor">' +
           '<datalist id="doctorList">' + doctorOptions.map(function(s){ return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>' +
@@ -2135,6 +2422,9 @@ var ICONS = {
     '</div>';
     bindModalShell();
 
+    document.getElementById('f-gratis').addEventListener('change', function(e){
+      document.getElementById('gratisWrap').style.display = e.target.checked ? '' : 'none';
+    });
     if(isEdit) document.getElementById('modalDelete').addEventListener('click', function(){
       var n = (visit.documents || []).length;
       if(!confirm('¿Eliminar este registro médico' + (n ? ' y sus ' + n + ' documento(s)' : '') + '? Esta acción no se puede deshacer.')) return;
@@ -2153,6 +2443,8 @@ var ICONS = {
         diagnosis: document.getElementById('f-diagnosis').value,
         remedies: document.getElementById('f-remedies').value,
         wasVisit: document.getElementById('f-wasVisit').checked,
+        gratis: document.getElementById('f-gratis').checked,
+        gratisMotivo: document.getElementById('f-gratisMotivo').value,
         pendingDocs: pendingDocs,
         lockSpecialty: lockSpecialty
       };
@@ -2185,8 +2477,19 @@ var ICONS = {
         date: document.getElementById('f-date').value,
         diagnosis: document.getElementById('f-diagnosis').value.trim(),
         remedies: document.getElementById('f-remedies').value.trim(),
-        wasVisit: document.getElementById('f-wasVisit').checked
+        wasVisit: document.getElementById('f-wasVisit').checked,
+        gratis: document.getElementById('f-gratis').checked,
+        gratisMotivo: document.getElementById('f-gratis').checked ? document.getElementById('f-gratisMotivo').value : ''
       };
+      // Ajustar las boletas de la consulta si cambió entre pagada y gratis
+      var docsNow = ((visit && visit.documents) || []).concat(pendingDocs);
+      var toFix = docsNow.filter(function(d){
+        if(!d.reembolso) return false;
+        return data.gratis ? (isFreeDoc(d, data) && isReembPending(d)) : d.reembolso.gratis;
+      });
+      if(data.gratis && toFix.length && !confirm('Esta atención tiene ' + toFix.length + (toFix.length === 1 ? ' boleta de consulta o bono con reembolso pendiente. ¿Marcarla' : ' boletas de consulta o bonos con reembolso pendiente. ¿Marcarlas') + ' como gratis?')) toFix = [];
+      var fixBefore = toFix.map(function(d){ return d.reembolso; });
+      toFix.forEach(function(d){ d.reembolso = defaultReembolso(person, d.type, data, d.cat); });
       var visitBefore = isEdit ? Object.assign({}, visit) : null;
       if(isEdit){
         Object.assign(visit, data);
@@ -2203,10 +2506,10 @@ var ICONS = {
       if(saveDB()){
         closeModal();
         render();
-      } else if(isEdit){
-        Object.assign(visit, visitBefore);
       } else {
-        person.visits.pop();
+        toFix.forEach(function(d, i){ d.reembolso = fixBefore[i]; });
+        if(isEdit) Object.assign(visit, visitBefore);
+        else person.visits.pop();
       }
     });
   }
@@ -2348,7 +2651,7 @@ var ICONS = {
         '</div>' +
         '<div id="r-' + key + '-monto-wrap">' +
           '<label for="r-' + key + '-monto">Monto reembolsado ($)</label>' +
-          '<input type="number" inputmode="numeric" min="0" id="r-' + key + '-monto" value="' + esc(part.monto) + '" placeholder="Ej: 25000">' +
+          moneyInput('r-' + key + '-monto', part.monto, 'Ej: 25.000') +
         '</div>' +
       '</div>';
     }
@@ -2366,8 +2669,8 @@ var ICONS = {
               return '<option value="boleta:' + c + '"' + (kindOf(doc) === 'boleta:' + c ? ' selected' : '') + '>' + BOLETA_CAT[c] + '</option>';
             }).join('') +
             '<option value="bono"' + (doc.type === 'bono' ? ' selected' : '') + '>Bono Isapre (Isapre pagó al momento)</option></select>' +
-          '<label for="r-monto" id="r-monto-label">' + (doc.type === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)') + '</label>' +
-          '<input type="number" inputmode="numeric" min="0" id="r-monto" value="' + esc(r.monto) + '" placeholder="Ej: 45000">' +
+          '<label for="r-monto" id="r-monto-label">' + montoLabel(doc.type) + '</label>' +
+          moneyInput('r-monto', r.monto, 'Ej: 45.000') +
           sectionHtml('prev', prevLabel(person)) +
           sectionHtml('seg', segLabel(person) + ' (complementario)') +
           (!person.seguro ? '<div class="reemb-hint">' + esc(person.name) + ' no tiene seguro registrado. Si tiene, agrégalo en su ficha (Inicio → lápiz) y quedará por defecto.</div>' : '') +
@@ -2384,15 +2687,16 @@ var ICONS = {
     function val(id){ return document.getElementById(id).value; }
 
     function readForm(){
-      var out = { monto: val('r-monto') === '' ? '' : Number(val('r-monto')) };
+      var out = { monto: moneyVal('r-monto') };
       ['prev', 'seg'].forEach(function(k){
         var estado = val('r-' + k + '-estado');
-        var monto = val('r-' + k + '-monto');
+        var monto = moneyVal('r-' + k + '-monto');
         out[k] = {
           estado: estado,
           fecha: (estado === 'na' || estado === 'pendiente') ? '' : val('r-' + k + '-fecha'),
-          monto: (estado === 'reembolsado' && monto !== '') ? Number(monto) : ''
+          monto: estado === 'reembolsado' ? monto : ''
         };
+        if(estado === 'enviado' && r[k].avisar && r[k].fecha === out[k].fecha) out[k].avisar = r[k].avisar;
       });
       return out;
     }
@@ -2424,7 +2728,7 @@ var ICONS = {
       var skip = t === 'bono' || skipsPrevisionFor(visit, k.cat);
       if(skip && prevSel.value === 'pendiente') prevSel.value = 'na';
       if(!skip && prevSel.value === 'na') prevSel.value = 'pendiente';
-      document.getElementById('r-monto-label').textContent = t === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)';
+      document.getElementById('r-monto-label').textContent = montoLabel(t);
       refresh();
     });
     refresh();

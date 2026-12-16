@@ -710,24 +710,45 @@ var ICONS = {
     else if(db.reembRules[key] === 'directo' || key.indexOf('doc:') === 0) db.reembRules[key] = 'isapre';
   }
 
-  function defaultReembolso(person, type, visit){
+  function defaultReembolso(person, type, visit, cat){
     // Persona sin configurar: no sabemos si tiene seguro, así que se asume pendiente
     var segEstado = (person && person.seguro) || !isConfigured(person) ? 'pendiente' : 'na';
     return {
       monto: '',
-      prev: { estado: (type === 'bono' || skipsPrevision(visit)) ? 'na' : 'pendiente', fecha: '', monto: '' },
+      prev: { estado: (type === 'bono' || skipsPrevisionFor(visit, cat)) ? 'na' : 'pendiente', fecha: '', monto: '' },
       seg: { estado: segEstado, fecha: '', monto: '' }
     };
   }
 
   var DOC_LABEL = { orden: 'Orden', receta: 'Receta', boleta: 'Boleta', bono: 'Bono Isapre' };
   function docLabel(t){ return DOC_LABEL[t] || t; }
+
+  // De qué es la boleta. Las antiguas no tienen "cat" y se muestran solo como "Boleta"
+  var BOLETA_CAT = { consulta: 'Boleta consulta', remedios: 'Boleta remedios', examenes: 'Boleta exámenes', otro: 'Otra boleta' };
+  var BOLETA_CAT_PLURAL = { consulta: 'Boletas de consulta', remedios: 'Boletas de remedios', examenes: 'Boletas de exámenes', otro: 'Otras boletas' };
+  function docFullLabel(doc){
+    return (doc.type === 'boleta' && BOLETA_CAT[doc.cat]) || docLabel(doc.type);
+  }
+  // "boleta:remedios" <-> { type: 'boleta', cat: 'remedios' }
+  function parseKind(kind){
+    var k = kind.split(':');
+    return { type: k[0], cat: k[1] || '' };
+  }
+  function kindOf(doc){ return doc.type === 'boleta' && doc.cat ? 'boleta:' + doc.cat : doc.type; }
+  // Lo aprendido por doctor/especialidad vale solo para consultas (o boletas sin clasificar)
+  function usesDoctorRule(cat){ return !cat || cat === 'consulta'; }
+  function skipsPrevisionFor(visit, cat){
+    if(cat === 'remedios') return true; // los remedios normalmente van directo al seguro
+    return usesDoctorRule(cat) && skipsPrevision(visit);
+  }
   function isReembDoc(doc){ return doc.type === 'boleta' || doc.type === 'bono'; }
 
-  function makeDoc(name, dataUrl, type, person, visit){
-    var d = { id: uid(), name: name, dataUrl: dataUrl, type: type };
+  function makeDoc(name, dataUrl, kind, person, visit){
+    var k = parseKind(kind);
+    var d = { id: uid(), name: name, dataUrl: dataUrl, type: k.type };
+    if(k.cat) d.cat = k.cat;
     // Con bono la Isapre ya pagó su parte: solo queda el seguro
-    if(isReembDoc(d)) d.reembolso = defaultReembolso(person, type, visit);
+    if(isReembDoc(d)) d.reembolso = defaultReembolso(person, d.type, visit, d.cat);
     return d;
   }
 
@@ -842,13 +863,16 @@ var ICONS = {
     return needsAction(doc.reembolso) ? 'porenviar' : 'entramite';
   }
 
-  function attachmentsLine(v){
+  function attachmentsLine(v, doc){
     var docs = v.documents || [];
     var n = { orden: 0, receta: 0 };
     docs.forEach(function(d){ if(n[d.type] !== undefined) n[d.type]++; });
     var parts = [];
     if(n.orden) parts.push('Orden' + (n.orden > 1 ? ' (' + n.orden + ')' : ''));
     if(n.receta) parts.push('Receta' + (n.receta > 1 ? ' (' + n.receta + ')' : ''));
+    if(doc.cat === 'remedios' && !n.receta){
+      return '<div class="reemb-attach">Falta la receta en esta atención: el seguro suele pedirla</div>';
+    }
     return '<div class="reemb-attach">' + (parts.length ? 'En la atención: ' + parts.join(' · ') : 'Sin orden ni receta en la atención') + '</div>';
   }
 
@@ -856,7 +880,7 @@ var ICONS = {
   function historicReembolso(doc, person){
     return {
       monto: '',
-      prev: { estado: doc.type === 'bono' ? 'na' : 'reembolsado', fecha: '', monto: '' },
+      prev: { estado: (doc.type === 'bono' || doc.cat === 'remedios') ? 'na' : 'reembolsado', fecha: '', monto: '' },
       seg: { estado: (person.seguro || !isConfigured(person)) ? 'reembolsado' : 'na', fecha: '', monto: '' },
       historico: true
     };
@@ -891,9 +915,9 @@ var ICONS = {
         '<div style="flex:1;min-width:0;">' +
           '<div class="reemb-who"><div class="avatar" style="background:' + colorForId(p.id) + ';width:24px;height:24px;font-size:.65rem;">' + initialsFor(p.name) + '</div>' + esc(p.name) + '</div>' +
           '<div class="card-subtitle" style="margin-top:2px;">' + formatDate(v.date) + (v.specialty ? ' · ' + esc(v.specialty) : '') + (v.healthCenter ? ' · ' + esc(v.healthCenter) : '') + '</div>' +
-          '<span class="doc-type-tag ' + doc.type + '">' + docLabel(doc.type) + '</span>' +
+          '<span class="doc-type-tag ' + doc.type + '">' + docFullLabel(doc) + '</span>' +
           renderReembBlock(doc, p) +
-          attachmentsLine(v) +
+          attachmentsLine(v, doc) +
         '</div>' +
       '</div>' +
       '<div class="reemb-actions">' + actions + '</div>' +
@@ -1146,7 +1170,9 @@ var ICONS = {
             '<span class="spec-name">' + esc(spec) + '</span>' +
             '<span class="badge">' + visits.length + '</span>' +
           '</button>' +
-          '<div class="accordion-body' + (isOpen ? '' : ' hidden') + '">' + visitsHtml + '</div>' +
+          '<div class="accordion-body' + (isOpen ? '' : ' hidden') + '">' + visitsHtml +
+            (spec !== 'Sin especialidad' ? '<button class="btn-secondary add-in-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;">+ Agregar en ' + esc(spec) + '</button>' : '') +
+          '</div>' +
         '</div>';
       }).join('');
     }
@@ -1262,11 +1288,11 @@ var ICONS = {
     var detailsHtml = '';
     if(isOpen){
       var docsHtml = '';
-      ['orden', 'receta', 'boleta', 'bono'].forEach(function(dtype){
-        var docs = v.documents ? v.documents.filter(function(d){ return d.type === dtype; }) : [];
+      ['orden', 'receta', 'boleta:consulta', 'boleta:remedios', 'boleta:examenes', 'boleta:otro', 'boleta', 'bono'].forEach(function(kind){
+        var docs = v.documents ? v.documents.filter(function(d){ return kindOf(d) === kind; }) : [];
         if(docs.length){
           docsHtml += '<div style="margin-top:12px;">' +
-            '<span class="detail-label">' + ({ orden: 'Órdenes', receta: 'Recetas', boleta: 'Boletas', bono: 'Bonos Isapre' })[dtype] + '</span>' +
+            '<span class="detail-label">' + (BOLETA_CAT_PLURAL[parseKind(kind).cat] || ({ orden: 'Órdenes', receta: 'Recetas', boleta: 'Boletas', bono: 'Bonos Isapre' })[kind]) + '</span>' +
             '<div class="doc-row">' + docs.map(function(d){
               return '' +
               '<div class="doc-thumb-wrap">' +
@@ -1316,7 +1342,7 @@ var ICONS = {
         '<img src="' + doc.dataUrl + '" style="width:60px;height:60px;object-fit:cover;border-radius:8px;cursor:pointer;" class="view-doc-btn" data-doc-id="' + doc.id + '" data-visit-id="' + visitId + '" data-person-id="' + personId + '" alt="Documento">' +
         '<div style="flex:1;min-width:0;">' +
           '<div style="font-weight:600;word-break:break-word;">' + esc(doc.name) + '</div>' +
-          '<span class="doc-type-tag ' + doc.type + '">' + docLabel(doc.type) + '</span>' +
+          '<span class="doc-type-tag ' + doc.type + '">' + docFullLabel(doc) + '</span>' +
           (visit ? '<div class="card-subtitle" style="margin-top:4px;">' + formatDate(visit.date) + '</div>' : '') +
           (isReembDoc(doc) ? renderReembBlock(doc, person) +
             '<button class="btn-secondary reemb-btn" data-doc-id="' + doc.id + '" data-visit-id="' + visitId + '" data-person-id="' + personId + '" type="button">' + icon('banknote', 14) + ' ' + (doc.reembolso ? 'Actualizar reembolso' : 'Registrar reembolso') + '</button>' : '') +
@@ -1333,7 +1359,9 @@ var ICONS = {
       if(view.type === 'inicio'){
         openPersonModal(null);
       } else if(view.type === 'person'){
-        openVisitModal(view.personId, null);
+        var openSpec = currentOpenSpecialty(view.personId);
+        if(openSpec) openVisitInSpecialty(view.personId, openSpec);
+        else openVisitModal(view.personId, null);
       } else if(view.type === 'reembolsos'){
         openReembAddFlow();
       } else if(view.type === 'ordenes' || view.type === 'recetas' || view.type === 'boletas'){
@@ -1381,6 +1409,11 @@ var ICONS = {
           if(expandedSpecialties.has(spec)) expandedSpecialties.delete(spec);
           else expandedSpecialties.add(spec);
           render();
+        });
+      });
+      qa('.add-in-spec').forEach(function(btn){
+        btn.addEventListener('click', function(){
+          openVisitInSpecialty(view.personId, btn.dataset.spec);
         });
       });
       qa('.visit-card').forEach(function(card){
@@ -1457,7 +1490,7 @@ var ICONS = {
           e.stopPropagation();
           var f = findDoc(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId);
           if(!f) return;
-          f.doc.reembolso = btn.classList.contains('reemb-start') ? defaultReembolso(f.person, f.doc.type, f.visit) : historicReembolso(f.doc, f.person);
+          f.doc.reembolso = btn.classList.contains('reemb-start') ? defaultReembolso(f.person, f.doc.type, f.visit, f.doc.cat) : historicReembolso(f.doc, f.person);
           if(saveDB()) render();
         });
       });
@@ -1476,7 +1509,7 @@ var ICONS = {
           var f = findDoc(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId);
           if(!f || !f.doc.reembolso) return;
           f.doc.reembolso.prev = { estado: 'na', fecha: '', monto: '' };
-          learnRule(f.visit, true);
+          if(usesDoctorRule(f.doc.cat)) learnRule(f.visit, true);
           if(saveDB()) render();
         });
       });
@@ -1485,7 +1518,7 @@ var ICONS = {
           e.stopPropagation();
           if(btn.dataset.act === 'enviar' && btn.dataset.part === 'prev'){
             var fv = findDoc(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId);
-            if(fv) learnRule(fv.visit, false);
+            if(fv && usesDoctorRule(fv.doc.cat)) learnRule(fv.visit, false);
           }
           if(btn.dataset.act === 'enviar') quickEnviar(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId, btn.dataset.part);
           else openRecibirModal(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId, btn.dataset.part);
@@ -1714,6 +1747,28 @@ var ICONS = {
     });
   }
 
+  function visitsInSpecialty(personId, spec){
+    var person = db.people.filter(function(p){ return p.id === personId; })[0];
+    return person ? person.visits.filter(function(v){ return (v.specialty || '').trim() === spec; }) : [];
+  }
+
+  // La especialidad abierta, solo si hay exactamente una
+  function currentOpenSpecialty(personId){
+    var open = Array.from(expandedSpecialties).filter(function(s){ return visitsInSpecialty(personId, s).length > 0; });
+    return open.length === 1 ? open[0] : null;
+  }
+
+  // Registro nuevo con la especialidad ya puesta y el último doctor sugerido
+  function openVisitInSpecialty(personId, spec){
+    var last = visitsInSpecialty(personId, spec)
+      .filter(function(v){ return v.doctor; })
+      .sort(function(a, b){ return (b.date || '').localeCompare(a.date || ''); })[0];
+    openVisitModal(personId, null, {
+      specialty: spec, lockSpecialty: true, doctor: last ? last.doctor : '',
+      healthCenter: '', date: '', diagnosis: '', remedies: '', wasVisit: true, pendingDocs: []
+    });
+  }
+
   function openVisitModal(personId, visitId, draft){
     var person = db.people.filter(function(p){ return p.id === personId; })[0];
     if(!person) return;
@@ -1736,6 +1791,11 @@ var ICONS = {
       wasVisit: visit ? (visit.wasVisit !== false) : true
     };
     var pendingDocs = (draft && draft.pendingDocs) ? draft.pendingDocs : [];
+    var lockSpecialty = !!(draft && draft.lockSpecialty);
+    var doctorOptions = person.visits
+      .filter(function(v){ return !lockSpecialty || (v.specialty || '').trim() === fieldVals.specialty; })
+      .map(function(v){ return v.doctor; })
+      .filter(function(s, i, arr){ return s && arr.indexOf(s) === i; });
 
     var pendingDocsHtml = '';
     if(pendingDocs.length){
@@ -1743,7 +1803,7 @@ var ICONS = {
         return '' +
         '<div class="doc-thumb-wrap" data-pending-id="' + d.id + '" style="position:relative;">' +
           '<img src="' + d.dataUrl + '" class="doc-thumb" alt="Documento">' +
-          '<span class="doc-type-tag ' + d.type + '" style="position:absolute;bottom:4px;left:4px;">' + docLabel(d.type) + '</span>' +
+          '<span class="doc-type-tag ' + d.type + '" style="position:absolute;bottom:4px;left:4px;">' + docFullLabel(d) + '</span>' +
           '<button class="doc-delete-btn pending-doc-delete" data-pending-id="' + d.id + '" aria-label="Eliminar documento" type="button">' + icon('trash-2', 14) + '</button>' +
         '</div>';
       }).join('') + '</div>';
@@ -1752,17 +1812,20 @@ var ICONS = {
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">' + (isEdit ? 'Editar registro médico' : 'Agregar registro médico') + '</div>' +
+        '<div class="modal-header">' + (isEdit ? 'Editar registro médico' : lockSpecialty ? 'Agregar en ' + esc(fieldVals.specialty) : 'Agregar registro médico') + '</div>' +
         '<div class="modal-body">' +
+          '<div' + (lockSpecialty ? ' style="display:none;"' : '') + '>' +
           '<label for="f-specialty">Especialidad</label>' +
           '<input type="text" id="f-specialty" list="specialtyList" value="' + esc(fieldVals.specialty) + '" placeholder="Ej: Cardiología">' +
           '<datalist id="specialtyList">' + specialtyOptions.map(function(s){ return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>' +
+          '</div>' +
           '<label class="checkbox-label" for="f-wasVisit" style="display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:normal;">' +
             '<input type="checkbox" id="f-wasVisit"' + (fieldVals.wasVisit ? ' checked' : '') + ' style="width:auto;">' +
             'Fue visita médica presencial' +
           '</label>' +
           '<label for="f-doctor">Doctor/a</label>' +
-          '<input type="text" id="f-doctor" value="' + esc(fieldVals.doctor) + '" placeholder="Nombre del doctor">' +
+          '<input type="text" id="f-doctor" list="doctorList" value="' + esc(fieldVals.doctor) + '" placeholder="Nombre del doctor">' +
+          '<datalist id="doctorList">' + doctorOptions.map(function(s){ return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>' +
           '<label for="f-healthCenter">Centro de salud</label>' +
           '<input type="text" id="f-healthCenter" list="healthCenterList" value="' + esc(fieldVals.healthCenter) + '" placeholder="Ej: Clínica Las Condes">' +
           '<datalist id="healthCenterList">' + healthCenterOptions.map(function(s){ return '<option value="' + esc(s) + '">'; }).join('') + '</datalist>' +
@@ -1796,7 +1859,8 @@ var ICONS = {
         diagnosis: document.getElementById('f-diagnosis').value,
         remedies: document.getElementById('f-remedies').value,
         wasVisit: document.getElementById('f-wasVisit').checked,
-        pendingDocs: pendingDocs
+        pendingDocs: pendingDocs,
+        lockSpecialty: lockSpecialty
       };
     }
 
@@ -1862,14 +1926,17 @@ var ICONS = {
         '<div class="modal-actions doc-type-grid">' +
           '<button class="btn-secondary" id="docType-orden" type="button">' + icon('clipboard-list', 16) + ' Orden</button>' +
           '<button class="btn-secondary" id="docType-receta" type="button">' + icon('pill', 16) + ' Receta</button>' +
-          '<button class="btn-secondary" id="docType-boleta" type="button">' + icon('receipt', 16) + ' Boleta</button>' +
+          '<button class="btn-secondary" id="docType-boleta:consulta" type="button">' + icon('stethoscope', 16) + ' Boleta consulta</button>' +
+          '<button class="btn-secondary" id="docType-boleta:remedios" type="button">' + icon('pill', 16) + ' Boleta remedios</button>' +
+          '<button class="btn-secondary" id="docType-boleta:examenes" type="button">' + icon('receipt', 16) + ' Boleta exámenes</button>' +
+          '<button class="btn-secondary" id="docType-boleta:otro" type="button">' + icon('receipt', 16) + ' Otra boleta</button>' +
           '<button class="btn-secondary" id="docType-bono" type="button">' + icon('banknote', 16) + ' Bono Isapre</button>' +
         '</div>' +
       '</div>' +
     '</div>';
-    ['orden', 'receta', 'boleta', 'bono'].forEach(function(type){
+    ['orden', 'receta', 'boleta:consulta', 'boleta:remedios', 'boleta:examenes', 'boleta:otro', 'bono'].forEach(function(type){
       var b = document.getElementById('docType-' + type);
-      if(allowed && allowed.indexOf(type) === -1){ b.remove(); return; }
+      if(allowed && allowed.indexOf(parseKind(type).type) === -1){ b.remove(); return; }
       b.addEventListener('click', function(){
         onSelect(type);
       });
@@ -1952,7 +2019,7 @@ var ICONS = {
     if(!visit) return;
     var doc = (visit.documents || []).filter(function(d){ return d.id === docId; })[0];
     if(!doc) return;
-    var r = doc.reembolso ? JSON.parse(JSON.stringify(doc.reembolso)) : defaultReembolso(person, doc.type, visit);
+    var r = doc.reembolso ? JSON.parse(JSON.stringify(doc.reembolso)) : defaultReembolso(person, doc.type, visit, doc.cat);
 
     function sectionHtml(key, title){
       var part = r[key];
@@ -1978,11 +2045,15 @@ var ICONS = {
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">Reembolso · ' + docLabel(doc.type) + '</div>' +
+        '<div class="modal-header">Reembolso · ' + docFullLabel(doc) + '</div>' +
         '<div class="modal-body">' +
           '<div class="card-subtitle" style="margin-bottom:8px;">' + esc(person.name) + ' · ' + formatDate(visit.date) + (visit.specialty ? ' · ' + esc(visit.specialty) : '') + '</div>' +
           '<label for="r-tipo">Tipo de documento</label>' +
-          '<select id="r-tipo"><option value="boleta"' + (doc.type === 'boleta' ? ' selected' : '') + '>Boleta (pagué todo, Isapre reembolsa)</option>' +
+          '<select id="r-tipo">' +
+            (kindOf(doc) === 'boleta' ? '<option value="boleta" selected>Boleta (sin clasificar)</option>' : '') +
+            Object.keys(BOLETA_CAT).map(function(c){
+              return '<option value="boleta:' + c + '"' + (kindOf(doc) === 'boleta:' + c ? ' selected' : '') + '>' + BOLETA_CAT[c] + '</option>';
+            }).join('') +
             '<option value="bono"' + (doc.type === 'bono' ? ' selected' : '') + '>Bono Isapre (Isapre pagó al momento)</option></select>' +
           '<label for="r-monto" id="r-monto-label">' + (doc.type === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)') + '</label>' +
           '<input type="number" inputmode="numeric" min="0" id="r-monto" value="' + esc(r.monto) + '" placeholder="Ej: 45000">' +
@@ -2036,10 +2107,12 @@ var ICONS = {
     });
     document.getElementById('r-monto').addEventListener('input', refresh);
     document.getElementById('r-tipo').addEventListener('change', function(){
-      var t = val('r-tipo');
+      var k = parseKind(val('r-tipo'));
+      var t = k.type;
       var prevSel = document.getElementById('r-prev-estado');
-      if(t === 'bono' && prevSel.value === 'pendiente') prevSel.value = 'na';
-      if(t === 'boleta' && prevSel.value === 'na') prevSel.value = 'pendiente';
+      var skip = t === 'bono' || skipsPrevisionFor(visit, k.cat);
+      if(skip && prevSel.value === 'pendiente') prevSel.value = 'na';
+      if(!skip && prevSel.value === 'na') prevSel.value = 'pendiente';
       document.getElementById('r-monto-label').textContent = t === 'bono' ? 'Copago pagado ($)' : 'Monto de la boleta ($)';
       refresh();
     });
@@ -2054,8 +2127,12 @@ var ICONS = {
       if(f.seg.estado === 'enviado' && isOpenEstado(f.prev.estado)){
         if(!confirm('Normalmente el seguro pide la liquidación de la previsión primero, y la previsión aún no responde. ¿Guardar igual?')) return;
       }
-      doc.type = val('r-tipo');
-      if(doc.type === 'boleta'){
+      var oldKind = kindOf(doc);
+      var k = parseKind(val('r-tipo'));
+      doc.type = k.type;
+      if(k.cat) doc.cat = k.cat; else delete doc.cat;
+      // Solo se aprende de consultas, y no cuando el cambio viene de reclasificar el documento
+      if(doc.type === 'boleta' && usesDoctorRule(doc.cat) && (kindOf(doc) === oldKind || (oldKind === 'boleta' && doc.cat === 'consulta'))){
         var before = doc.reembolso ? doc.reembolso.prev.estado : null;
         if(f.prev.estado === 'na' && before !== 'na') learnRule(visit, true);
         if(f.prev.estado !== 'na' && before === 'na') learnRule(visit, false);

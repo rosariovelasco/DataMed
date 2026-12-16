@@ -983,10 +983,11 @@ var ICONS = {
     return out.sort(function(a, b){ return a.fecha.localeCompare(b.fecha); });
   }
 
+  var askExpanded = false;
   function renderAsk(){
     var due = dueAnswers();
     if(!due.length) return '';
-    return '<div class="section-title">¿Ya respondieron?</div>' + due.slice(0, 3).map(function(x){
+    return '<div class="section-title">¿Ya respondieron?</div>' + (askExpanded ? due : due.slice(0, 3)).map(function(x){
       var p = x.it.person, v = x.it.visit, doc = x.it.doc;
       var who = x.part === 'prev' ? prevLabel(p) : segLabel(p);
       var ds = daysSince(x.fecha);
@@ -1000,7 +1001,7 @@ var ICONS = {
           '<button class="btn-secondary ask-btn" data-ans="aun"' + attrs + '>Todavía no</button>' +
         '</div>' +
       '</div>';
-    }).join('') + (due.length > 3 ? '<button class="btn-secondary" id="askAll" type="button" style="width:100%;margin-bottom:16px;">Ver los ' + due.length + ' en espera</button>' : '') +
+    }).join('') + (due.length > 3 && !askExpanded ? '<button class="btn-secondary" id="askAll" type="button" style="width:100%;margin-bottom:16px;">Ver los ' + due.length + ' en espera</button>' : '') +
     '<div class="section-title">Personas</div>';
   }
 
@@ -1213,8 +1214,18 @@ var ICONS = {
     '</div>';
   }
 
+  // Boletas y Bonos son la misma pantalla, cada una con su tipo de documento
+  function isReembView(){ return view.type === 'reembolsos' || view.type === 'bonos'; }
+  function viewDocType(){ return view.type === 'bonos' ? 'bono' : 'boleta'; }
+  function docsOfView(){
+    var t = viewDocType();
+    return allBoletas().filter(function(it){ return it.doc.type === t; });
+  }
+
   function renderReembolsos(){
-    var items = allBoletas();
+    var bonos = view.type === 'bonos';
+    var word = bonos ? 'bono' : 'boleta';
+    var items = docsOfView();
     var filter = view.filter || 'porenviar';
     if(filter === 'pendientes') filter = 'porenviar';
     var groups = { porenviar: [], entramite: [], cerrados: [], sinregistrar: [] };
@@ -1242,35 +1253,35 @@ var ICONS = {
       porenviar: 'Nada por enviar.',
       entramite: 'Nada en trámite.',
       cerrados: 'Aún no hay reembolsos cerrados.',
-      todas: 'Aún no hay boletas ni bonos. Toca el botón + para agregar.',
-      sinregistrar: 'Todas las boletas y bonos tienen seguimiento.'
+      todas: 'Aún no hay ' + word + 's. Toca el botón + para agregar.',
+      sinregistrar: (bonos ? 'Todos los bonos' : 'Todas las boletas') + ' tienen seguimiento.'
     }[filter];
     var bulk = (filter === 'sinregistrar' && list.length > 1)
-      ? '<button class="btn-secondary" id="bulkHist" type="button" style="width:100%;margin-bottom:12px;">Marcar todas (' + list.length + ') como ya cobradas</button>' +
+      ? '<button class="btn-secondary" id="bulkHist" type="button" style="width:100%;margin-bottom:12px;">Marcar ' + (bonos ? 'todos' : 'todas') + ' (' + list.length + ') como ya ' + (bonos ? 'cobrados' : 'cobradas') + '</button>' +
         '<div class="reemb-hint" style="margin:-6px 0 12px;">Tip: primero marca las que siguen pendientes con "Está pendiente" y después usa este botón para el resto.</div>'
       : '';
     var body = list.length ? bulk + list.map(renderReembCard).join('') :
       '<div class="empty">' + icon('banknote', 40) + '<br>' + emptyMsg + '</div>';
 
     var banner = (groups.sinregistrar.length && filter !== 'sinregistrar')
-      ? '<button class="reemb-banner" data-filter="sinregistrar" type="button">Tienes ' + groups.sinregistrar.length + ' boleta' + (groups.sinregistrar.length === 1 ? '' : 's') + ' o bono' + (groups.sinregistrar.length === 1 ? '' : 's') + ' sin seguimiento · Ver</button>'
-      : (filter === 'sinregistrar' ? '<button class="reemb-banner" data-filter="porenviar" type="button">&larr; Volver a boletas</button>' : '');
+      ? '<button class="reemb-banner" data-filter="sinregistrar" type="button">Tienes ' + groups.sinregistrar.length + ' ' + word + (groups.sinregistrar.length === 1 ? '' : 's') + ' sin seguimiento · Ver</button>'
+      : (filter === 'sinregistrar' ? '<button class="reemb-banner" data-filter="porenviar" type="button">&larr; Volver a ' + word + 's</button>' : '');
 
     return '' +
     '<div class="header">' +
-      '<h1 style="gap:10px;">' + icon('receipt', 22) + ' Boletas</h1>' +
-      '<div class="header-sub">Boletas, bonos y sus reembolsos</div>' +
+      '<h1 style="gap:10px;">' + icon(bonos ? 'banknote' : 'receipt', 22) + (bonos ? ' Bonos' : ' Boletas') + '</h1>' +
+      '<div class="header-sub">' + (bonos ? 'Bonos y lo que devuelve el seguro' : 'Boletas y sus reembolsos') + '</div>' +
     '</div>' +
     '<div class="content">' +
       '<div class="reemb-summary">' +
-        '<div><div class="num">' + fmtCLP(enTramite) + '</div><div class="lbl">Saldo de boletas en trámite</div></div>' +
+        '<div><div class="num">' + fmtCLP(enTramite) + '</div><div class="lbl">' + (bonos ? 'Copagos' : 'Boletas') + ' por recuperar</div></div>' +
         '<div><div class="num">' + fmtCLP(recuperado) + '</div><div class="lbl">Recuperado total</div></div>' +
       '</div>' +
       '<div class="filter-row stage-row">' +
         chip('porenviar', 'Por enviar') +
         chip('entramite', 'En trámite') +
         chip('cerrados', 'Cerrados') +
-        chip('todas', 'Todas') +
+        chip('todas', bonos ? 'Todos' : 'Todas') +
       '</div>' +
       banner +
       body +
@@ -1385,7 +1396,7 @@ var ICONS = {
       appEl.innerHTML = renderPersonDetail(view.personId);
     } else if(view.type === 'ordenes' || view.type === 'recetas'){
       appEl.innerHTML = renderDocumentsByType(view.type);
-    } else if(view.type === 'reembolsos'){
+    } else if(isReembView()){
       appEl.innerHTML = renderReembolsos();
     }
     attachHandlers();
@@ -1397,12 +1408,14 @@ var ICONS = {
       { type: 'inicio', label: 'Inicio', icon: 'users' },
       { type: 'ordenes', label: 'Órdenes', icon: 'clipboard-list' },
       { type: 'recetas', label: 'Recetas', icon: 'pill' },
-      { type: 'reembolsos', label: 'Boletas', icon: 'receipt' }
+      { type: 'reembolsos', label: 'Boletas', icon: 'receipt' },
+      { type: 'bonos', label: 'Bonos', icon: 'banknote' }
     ];
-    var due = dueAnswers().length;
+    var due = { reembolsos: 0, bonos: 0 };
+    dueAnswers().forEach(function(x){ due[x.it.doc.type === 'bono' ? 'bonos' : 'reembolsos']++; });
     var html = '<nav class="tab-nav">' + tabs.map(function(tab){
       var active = view.type === tab.type ? ' active' : '';
-      return '<button class="tab-btn' + active + '" data-tab="' + tab.type + '" type="button"><span class="tab-icon">' + icon(tab.icon, 22) + '</span><span>' + tab.label + '</span>' + (tab.type === 'reembolsos' && due ? '<span class="tab-count" aria-label="' + due + ' por revisar">' + due + '</span>' : '') + '</button>';
+      return '<button class="tab-btn' + active + '" data-tab="' + tab.type + '" type="button"><span class="tab-icon">' + icon(tab.icon, 22) + '</span><span>' + tab.label + '</span>' + (due[tab.type] ? '<span class="tab-count" aria-label="' + due[tab.type] + ' por revisar">' + due[tab.type] + '</span>' : '') + '</button>';
     }).join('') + '</nav>';
     tabNavEl.innerHTML = html;
   }
@@ -1743,7 +1756,7 @@ var ICONS = {
         var openSpec = currentOpenSpecialty(view.personId);
         if(openSpec) openVisitInSpecialty(view.personId, openSpec);
         else openVisitModal(view.personId, null);
-      } else if(view.type === 'reembolsos'){
+      } else if(isReembView()){
         openReembAddFlow();
       } else if(view.type === 'ordenes' || view.type === 'recetas'){
         openPersonPickerForVisit();
@@ -1846,7 +1859,7 @@ var ICONS = {
           photoInput.click();
         });
       });
-    } else if(view.type === 'reembolsos'){
+    } else if(isReembView()){
       qa('.reemb-start, .reemb-hist').forEach(function(btn){
         btn.addEventListener('click', function(e){
           e.stopPropagation();
@@ -1859,10 +1872,10 @@ var ICONS = {
       var bulkBtn = document.getElementById('bulkHist');
       if(bulkBtn){
         bulkBtn.addEventListener('click', function(){
-          var pend = allBoletas().filter(function(it){ return !it.doc.reembolso; });
-          if(!confirm('¿Marcar ' + pend.length + ' boletas/bonos como ya cobrados? Podrás editarlos después uno a uno.')) return;
+          var pend = docsOfView().filter(function(it){ return !it.doc.reembolso; });
+          if(!confirm('¿Marcar ' + pend.length + ' ' + viewDocType() + '(s) como ya cobrado(s)? Podrás editarlos después uno a uno.')) return;
           pend.forEach(function(it){ it.doc.reembolso = historicReembolso(it.doc, it.person); });
-          if(saveDB()){ view = { type: 'reembolsos', filter: 'porenviar' }; render(); }
+          if(saveDB()){ view = { type: view.type, filter: 'porenviar' }; render(); }
         });
       }
       qa('.reemb-skip').forEach(function(btn){
@@ -1888,7 +1901,7 @@ var ICONS = {
       });
       qa('.filter-chip, .reemb-banner').forEach(function(btn){
         btn.addEventListener('click', function(){
-          view = { type: 'reembolsos', filter: btn.dataset.filter };
+          view = { type: view.type, filter: btn.dataset.filter };
           render();
         });
       });
@@ -1923,7 +1936,7 @@ var ICONS = {
     });
     var askAll = document.getElementById('askAll');
     if(askAll) askAll.addEventListener('click', function(){
-      view = { type: 'reembolsos', filter: 'entramite' };
+      askExpanded = true;
       render();
     });
     qa('.person-card').forEach(function(card){
@@ -2007,7 +2020,7 @@ var ICONS = {
       return;
     }
     openDocTypeChooser(photos, kinds.length, {
-      allowed: target.mode === 'reemb' ? ['boleta', 'bono'] : null,
+      allowed: target.mode === 'reemb' ? [viewDocType()] : null,
       onSelect: function(kind, all){
         var next = kinds.concat(kind);
         while(all && next.length < photos.length) next.push(kind);
@@ -2566,7 +2579,7 @@ var ICONS = {
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">¿De qué atención es la boleta o bono?</div>' +
+        '<div class="modal-header">¿De qué atención es ' + (viewDocType() === 'bono' ? 'el bono' : 'la boleta') + '?</div>' +
         '<div class="modal-body">' +
           (list.length ? list.map(function(it){
             return '' +
@@ -2599,7 +2612,7 @@ var ICONS = {
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">Foto de la boleta o bono</div>' +
+        '<div class="modal-header">Foto ' + (viewDocType() === 'bono' ? 'del bono' : 'de la boleta') + '</div>' +
         '<div class="modal-body">' +
           '<div class="card-subtitle" style="margin-bottom:12px;">' + esc(person.name) + ' · ' + formatDate(visit.date) + (visit.specialty ? ' · ' + esc(visit.specialty) : '') + '</div>' +
           '<div style="display:flex;gap:8px;">' +

@@ -202,7 +202,11 @@
   .ask-actions{display:flex;gap:6px;margin-top:10px;}
   .ask-actions button{flex:1;padding:8px 6px;min-height:44px;font-size:.82rem;}
   .tab-btn{position:relative;}
-  .tab-count{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:#dc2626;color:#fff;font-size:.68rem;line-height:18px;font-weight:700;}
+  .tab-btn .tab-count{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:#dc2626;color:#fff;font-size:.68rem;line-height:18px;font-weight:700;letter-spacing:0;}
+  .ask-photo{width:64px;height:64px;padding:0;border:0;border-radius:8px;overflow:hidden;background:none;cursor:pointer;flex-shrink:0;}
+  .ask-photo img{display:block;width:100%;height:100%;object-fit:cover;}
+  .ask-what{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 2px;font-weight:700;}
+  .ask-what .doc-type-tag{margin:0;}
   .spec-row{display:flex;align-items:center;background:var(--primary-light);}
   .spec-row .accordion-header{flex:1;min-width:0;}
   .icon-btn{color:var(--text);}
@@ -993,8 +997,15 @@ var ICONS = {
       var ds = daysSince(x.fecha);
       var attrs = ' data-doc-id="' + doc.id + '" data-visit-id="' + v.id + '" data-person-id="' + p.id + '" data-part="' + x.part + '" type="button"';
       return '<div class="card ask-card">' +
-        '<div class="card-title">' + esc(who) + (ds !== null ? ' · hace ' + ds + ' día' + (ds === 1 ? '' : 's') : '') + '</div>' +
-        '<div class="card-subtitle">' + esc([p.name, docTitle(doc, v), v.date ? formatDate(v.date) : '', doc.reembolso.monto ? fmtCLP(doc.reembolso.monto) : ''].filter(Boolean).join(' · ')) + '</div>' +
+        '<div style="display:flex;gap:12px;align-items:flex-start;">' +
+          '<button class="ask-photo view-doc-btn" aria-label="Ver foto"' + attrs + '><img src="' + doc.dataUrl + '" alt=""></button>' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div class="card-title">' + esc(who) + (ds !== null ? ' · hace ' + ds + ' día' + (ds === 1 ? '' : 's') : '') + '</div>' +
+            '<div class="ask-what"><span class="doc-type-tag ' + doc.type + '">' + docFullLabel(doc) + '</span>' + (hasVal(doc.reembolso.monto) ? '<span>' + fmtCLP(doc.reembolso.monto) + '</span>' : '') + '</div>' +
+            '<div class="card-subtitle">' + esc([p.name, v.doctor || v.specialty, v.date ? formatDate(v.date) : ''].filter(Boolean).join(' · ')) + '</div>' +
+            (hasVal(doc.reembolso.monto) ? '' : '<button class="monto-btn" data-which="total"' + attrs + '>+ Poner monto</button>') +
+          '</div>' +
+        '</div>' +
         '<div class="ask-actions">' +
           '<button class="btn-primary ask-btn" data-ans="si"' + attrs + '>Aprobado</button>' +
           '<button class="btn-secondary ask-btn" data-ans="no"' + attrs + '>Rechazado</button>' +
@@ -1748,6 +1759,21 @@ var ICONS = {
 
   // ---------- Event handling ----------
 
+  function bindDocButtons(){
+    qa('.view-doc-btn').forEach(function(img){
+      img.addEventListener('click', function(e){
+        e.stopPropagation();
+        openDocFromBtn(img);
+      });
+    });
+    qa('.monto-btn').forEach(function(btn){
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        openMontoModal(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId, btn.dataset.which);
+      });
+    });
+  }
+
   function attachHandlers(){
     fab.onclick = function(){
       if(view.type === 'inicio'){
@@ -1763,18 +1789,7 @@ var ICONS = {
       }
     };
 
-    qa('.view-doc-btn').forEach(function(img){
-      img.addEventListener('click', function(e){
-        e.stopPropagation();
-        openDocFromBtn(img);
-      });
-    });
-    qa('.monto-btn').forEach(function(btn){
-      btn.addEventListener('click', function(e){
-        e.stopPropagation();
-        openMontoModal(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId, btn.dataset.which);
-      });
-    });
+    bindDocButtons();
     qa('.stage-btn').forEach(function(btn){
       btn.addEventListener('click', function(e){
         e.stopPropagation();
@@ -1799,6 +1814,7 @@ var ICONS = {
         searchQ = box.value;
         document.getElementById('homeList').innerHTML = renderHomeList(); // solo la lista, para no perder el teclado
         bindHomeList();
+        bindDocButtons(); // la búsqueda vuelve a dibujar la lista
       });
       bindHomeList();
     } else if(view.type === 'person'){

@@ -172,7 +172,7 @@
     align-items:center;
     gap:10px;
     padding:14px 16px;
-    background:#f3f4f6;
+    background:var(--primary-light);
     border:none;
     text-align:left;
     font-size:1rem;
@@ -180,7 +180,7 @@
     color:var(--text);
     cursor:pointer;
   }
-  .chevron{width:16px;color:#2d3748;font-size:.8rem;}
+  .chevron{width:16px;color:var(--muted);font-size:.8rem;}
   .spec-icon{font-size:1.2rem;}
   .spec-name{flex:1;}
   .badge{
@@ -191,6 +191,11 @@
     font-size:.78rem;
     font-weight:700;
   }
+  .spec-row{display:flex;align-items:center;background:var(--primary-light);}
+  .spec-row .accordion-header{flex:1;min-width:0;}
+  .icon-btn{color:var(--text);}
+  .icon-btn.danger{color:var(--danger);}
+  .spec-row .rename-spec{flex-shrink:0;margin-right:10px;}
   .accordion-body{padding:12px;}
   .accordion-body.hidden{display:none;}
   .visit-card{cursor:pointer;}
@@ -1335,15 +1340,17 @@ var ICONS = {
         var visitsHtml = visits.map(function(v){ return renderVisitCard(v, person.id); }).join('');
         return '' +
         '<div class="accordion-group">' +
+          '<div class="spec-row">' +
           '<button class="accordion-header" data-spec="' + esc(spec) + '" type="button">' +
             '<span class="chevron">' + icon(isOpen ? 'chevron-down' : 'chevron-right', 16) + '</span>' +
             '<span class="spec-icon">' + iconForSpecialty(spec) + '</span>' +
             '<span class="spec-name">' + esc(spec) + '</span>' +
             '<span class="badge">' + visits.length + '</span>' +
           '</button>' +
+          (spec !== 'Sin especialidad' ? '<button class="icon-btn rename-spec" data-spec="' + esc(spec) + '" aria-label="Cambiar nombre de ' + esc(spec) + '" type="button">' + icon('pencil', 18) + '</button>' : '') +
+          '</div>' +
           '<div class="accordion-body' + (isOpen ? '' : ' hidden') + '">' + visitsHtml +
-            (spec !== 'Sin especialidad' ? '<button class="btn-secondary add-in-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;">+ Agregar en ' + esc(spec) + '</button>' +
-              '<button class="btn-secondary rename-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;margin-top:8px;">' + icon('pencil', 14) + ' Corregir nombre de la especialidad</button>' : '') +
+            (spec !== 'Sin especialidad' ? '<button class="btn-secondary add-in-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;">+ Agregar en ' + esc(spec) + '</button>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -1986,7 +1993,7 @@ var ICONS = {
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">Corregir especialidad</div>' +
+        '<div class="modal-header">Nombre de la especialidad</div>' +
         '<div class="modal-body">' +
           '<label for="s-name">Nombre</label>' +
           '<input type="text" id="s-name" list="specNames" value="' + esc(spec) + '">' +

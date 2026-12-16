@@ -431,6 +431,11 @@
   .st-reembolsado{background:rgba(34,197,94,.15);color:#16a34a;}
   .st-rechazado{background:rgba(107,114,128,.2);color:var(--muted);text-decoration:line-through;}
   .st-na,.st-esperando{background:rgba(107,114,128,.15);color:var(--muted);}
+  .doc-cell{width:104px;flex-shrink:0;}
+  .stage-btn{border:0;cursor:pointer;font-family:inherit;text-align:center;line-height:1.25;padding:8px 10px;margin-top:8px;min-height:36px;border-radius:12px;}
+  .doc-cell .stage-btn{width:100%;padding:6px;}
+  .stage-row{flex-wrap:wrap;}
+  .stage-row .filter-chip{flex:0 1 auto;padding:8px 12px;}
   .reemb-btn{margin-top:8px;padding:8px 12px;min-height:36px;font-size:.85rem;}
   .reemb-who{display:flex;align-items:center;gap:6px;font-weight:700;color:var(--text);}
   .reemb-section{border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-top:12px;}
@@ -443,7 +448,7 @@
   <div id="tabNav"></div>
   <button id="fab" class="fab" aria-label="Agregar" type="button">+</button>
   <div id="modalRoot"></div>
-  <input type="file" id="photoInput" accept="image/*" style="display:none">
+  <input type="file" id="photoInput" accept="image/*" multiple style="display:none">
   <input type="file" id="photoInputCamera" accept="image/*" capture="environment" style="display:none">
 
 <script>
@@ -743,10 +748,87 @@ var ICONS = {
   }
   function isReembDoc(doc){ return doc.type === 'boleta' || doc.type === 'bono'; }
 
+  // ---------- Etapas de los documentos ----------
+  // grupo: 'pendiente' (te toca a ti), 'espera' (depende de otro), 'lista', 'sin' (documento antiguo sin etapa)
+  var ETAPAS = {
+    orden: [
+      { key: 'por_hacer', label: 'Por hacer', grupo: 'pendiente' },
+      { key: 'espera', label: 'Esperando resultado', grupo: 'espera' },
+      { key: 'lista', label: 'Lista', grupo: 'lista' },
+      { key: 'descartada', label: 'No la haré', grupo: 'lista', na: true }
+    ],
+    receta: [
+      { key: 'por_comprar', label: 'Por comprar', grupo: 'pendiente' },
+      { key: 'comprada', label: 'Comprada', grupo: 'lista' },
+      { key: 'descartada', label: 'No la compraré', grupo: 'lista', na: true }
+    ]
+  };
+  var GRUPO_LABEL = { pendiente: 'Pendientes', espera: 'En espera', lista: 'Listas', sin: 'Sin etapa' };
+  var GRUPO_CLS = { pendiente: 'st-pendiente', espera: 'st-enviado', lista: 'st-reembolsado', sin: 'st-na' };
+
+  // En boletas y bonos la etapa sale sola del reembolso; en órdenes y recetas la marca la persona
+  function stageOf(doc, person){
+    if(ETAPAS[doc.type]){
+      var e = ETAPAS[doc.type].filter(function(x){ return x.key === doc.etapa; })[0];
+      if(!e) return { label: 'Marcar etapa', grupo: 'sin', cls: 'st-na' };
+      return { label: e.label, grupo: e.grupo, cls: e.na ? 'st-na' : GRUPO_CLS[e.grupo] };
+    }
+    var r = doc.reembolso;
+    if(!r) return { label: 'Sin seguimiento', grupo: 'sin', cls: 'st-na' };
+    var na = nextAction(r);
+    if(na){
+      var who = na.part === 'prev' ? prevLabel(person) : segLabel(person);
+      return na.act === 'enviar'
+        ? { label: 'Por enviar a ' + who, grupo: 'pendiente', cls: GRUPO_CLS.pendiente }
+        : { label: 'Esperando a ' + who, grupo: 'espera', cls: GRUPO_CLS.espera };
+    }
+    if(r.prev.estado === 'reembolsado' || r.seg.estado === 'reembolsado') return { label: 'Reembolsada', grupo: 'lista', cls: GRUPO_CLS.lista };
+    if(r.prev.estado === 'rechazado' || r.seg.estado === 'rechazado') return { label: 'Rechazada', grupo: 'lista', cls: 'st-na' };
+    return { label: 'No se reembolsa', grupo: 'lista', cls: 'st-na' };
+  }
+
+  function stageButton(doc, person, visitId){
+    var st = stageOf(doc, person);
+    return '<button class="st ' + st.cls + ' stage-btn" data-doc-id="' + doc.id + '" data-visit-id="' + visitId + '" data-person-id="' + person.id + '" aria-label="Etapa: ' + esc(st.label) + '. Cambiar" type="button">' + esc(st.label) + '</button>';
+  }
+
+  function openStageModal(personId, visitId, docId){
+    var f = findDoc(personId, visitId, docId);
+    if(!f) return;
+    if(isReembDoc(f.doc)){ openReembolsoModal(personId, visitId, docId); return; }
+    if(!ETAPAS[f.doc.type]) return;
+    modalRoot.innerHTML = '' +
+    '<div class="modal-overlay" id="modalOverlay">' +
+      '<div class="modal">' +
+        '<div class="modal-header">¿En qué etapa está la ' + docLabel(f.doc.type).toLowerCase() + '?</div>' +
+        '<div class="modal-body">' +
+          '<div class="card-subtitle" style="margin-bottom:12px;">' + esc(f.person.name) + ' · ' + formatDate(f.visit.date) + (f.visit.specialty ? ' · ' + esc(f.visit.specialty) : '') + '</div>' +
+          ETAPAS[f.doc.type].map(function(e){
+            var on = f.doc.etapa === e.key;
+            return '<button class="' + (on ? 'btn-primary' : 'btn-secondary') + ' stage-opt" data-key="' + e.key + '" aria-pressed="' + on + '" type="button" style="width:100%;margin-bottom:8px;">' + e.label + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-secondary" id="modalCancel" type="button">Cancelar</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    bindModalShell();
+    Array.prototype.slice.call(modalRoot.querySelectorAll('.stage-opt')).forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var before = f.doc.etapa;
+        f.doc.etapa = btn.dataset.key;
+        if(saveDB()){ closeModal(); render(); }
+        else f.doc.etapa = before;
+      });
+    });
+  }
+
   function makeDoc(name, dataUrl, kind, person, visit){
     var k = parseKind(kind);
     var d = { id: uid(), name: name, dataUrl: dataUrl, type: k.type };
     if(k.cat) d.cat = k.cat;
+    if(ETAPAS[k.type]) d.etapa = ETAPAS[k.type][0].key;
     // Con bono la Isapre ya pagó su parte: solo queda el seguro
     if(isReembDoc(d)) d.reembolso = defaultReembolso(person, d.type, visit, d.cat);
     return d;
@@ -1171,7 +1253,8 @@ var ICONS = {
             '<span class="badge">' + visits.length + '</span>' +
           '</button>' +
           '<div class="accordion-body' + (isOpen ? '' : ' hidden') + '">' + visitsHtml +
-            (spec !== 'Sin especialidad' ? '<button class="btn-secondary add-in-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;">+ Agregar en ' + esc(spec) + '</button>' : '') +
+            (spec !== 'Sin especialidad' ? '<button class="btn-secondary add-in-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;">+ Agregar en ' + esc(spec) + '</button>' +
+              '<button class="btn-secondary rename-spec" data-spec="' + esc(spec) + '" type="button" style="width:100%;margin-top:8px;">' + icon('pencil', 14) + ' Corregir nombre de la especialidad</button>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -1221,6 +1304,17 @@ var ICONS = {
       });
     });
 
+    var total = allDocs.length;
+    var counts = { pendiente: 0, espera: 0, lista: 0, sin: 0 };
+    allDocs.forEach(function(it){ it.grupo = stageOf(it.doc, it.person).grupo; counts[it.grupo]++; });
+    var filter = view.filter || '';
+    var stageRow = total ? '<div class="filter-row stage-row">' +
+      '<button class="filter-chip stage-filter' + (filter ? '' : ' active') + '" data-filter="" type="button">Todas (' + total + ')</button>' +
+      Object.keys(GRUPO_LABEL).filter(function(g){ return counts[g] || filter === g; }).map(function(g){
+        return '<button class="filter-chip stage-filter' + (filter === g ? ' active' : '') + '" data-filter="' + g + '" type="button">' + GRUPO_LABEL[g] + ' (' + counts[g] + ')</button>';
+      }).join('') + '</div>' : '';
+    if(filter) allDocs = allDocs.filter(function(it){ return it.grupo === filter; });
+
     var groupsByPerson = {};
     allDocs.forEach(function(item){
       var pkey = item.person.id;
@@ -1237,7 +1331,7 @@ var ICONS = {
 
     var groupsHtml;
     if(allDocs.length === 0){
-      groupsHtml = '<div class="empty">' + icon('clipboard-list', 40) + '<br>No hay ' + docTypeLabel.toLowerCase() + ' registradas.</div>';
+      groupsHtml = '<div class="empty">' + icon('clipboard-list', 40) + '<br>' + (total ? 'Nada en esta etapa.' : 'No hay ' + docTypeLabel.toLowerCase() + ' registradas.') + '</div>';
     } else {
       groupsHtml = sortedPeople.map(function(person){
         var personGroup = groupsByPerson[person.id];
@@ -1276,11 +1370,12 @@ var ICONS = {
       '<h1 style="gap:10px;">' + icon(headerIcon, 22) + ' ' + docTypeLabel + '</h1>' +
       '<div class="header-sub">Organizadas por persona y especialidad</div>' +
     '</div>' +
-    '<div class="content">' + groupsHtml + '</div>';
+    '<div class="content">' + stageRow + groupsHtml + '</div>';
   }
 
   function renderVisitCard(v, personId){
     var isOpen = expandedVisits.has(v.id);
+    var person = db.people.filter(function(p){ return p.id === personId; })[0];
     var dateDisplay = formatDate(v.date);
     var doctorDisplay = v.doctor ? esc(v.doctor) : 'Sin doctor';
     var diagnosisPreview = v.diagnosis ? esc(v.diagnosis).slice(0, 90) : 'Sin diagnóstico registrado';
@@ -1295,10 +1390,10 @@ var ICONS = {
             '<span class="detail-label">' + (BOLETA_CAT_PLURAL[parseKind(kind).cat] || ({ orden: 'Órdenes', receta: 'Recetas', boleta: 'Boletas', bono: 'Bonos Isapre' })[kind]) + '</span>' +
             '<div class="doc-row">' + docs.map(function(d){
               return '' +
-              '<div class="doc-thumb-wrap">' +
+              '<div class="doc-cell"><div class="doc-thumb-wrap">' +
                 '<img src="' + d.dataUrl + '" class="doc-thumb view-doc-btn" data-doc-id="' + d.id + '" data-visit-id="' + v.id + '" data-person-id="' + personId + '" alt="Documento">' +
                 '<button class="doc-delete-btn" data-doc-id="' + d.id + '" data-visit-id="' + v.id + '" data-person-id="' + personId + '" aria-label="Eliminar documento" type="button">' + icon('trash-2', 14) + '</button>' +
-              '</div>';
+              '</div>' + stageButton(d, person, v.id) + '</div>';
             }).join('') + '</div>' +
           '</div>';
         }
@@ -1344,6 +1439,7 @@ var ICONS = {
           '<div style="font-weight:600;word-break:break-word;">' + esc(doc.name) + '</div>' +
           '<span class="doc-type-tag ' + doc.type + '">' + docFullLabel(doc) + '</span>' +
           (visit ? '<div class="card-subtitle" style="margin-top:4px;">' + formatDate(visit.date) + '</div>' : '') +
+          stageButton(doc, person, visitId) +
           (isReembDoc(doc) ? renderReembBlock(doc, person) +
             '<button class="btn-secondary reemb-btn" data-doc-id="' + doc.id + '" data-visit-id="' + visitId + '" data-person-id="' + personId + '" type="button">' + icon('banknote', 14) + ' ' + (doc.reembolso ? 'Actualizar reembolso' : 'Registrar reembolso') + '</button>' : '') +
         '</div>' +
@@ -1368,6 +1464,24 @@ var ICONS = {
         openPersonPickerForVisit();
       }
     };
+
+    qa('.stage-btn').forEach(function(btn){
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        openStageModal(btn.dataset.personId, btn.dataset.visitId, btn.dataset.docId);
+      });
+    });
+    qa('.stage-filter').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        view = { type: view.type, filter: btn.dataset.filter };
+        expandedSpecialties = new Set();
+        render();
+        if(view.filter){ // con filtro, mostrar todo abierto
+          qa('.accordion-header').forEach(function(h){ expandedSpecialties.add(h.dataset.spec); });
+          render();
+        }
+      });
+    });
 
     if(view.type === 'inicio'){
       qa('.person-card').forEach(function(card){
@@ -1409,6 +1523,11 @@ var ICONS = {
           if(expandedSpecialties.has(spec)) expandedSpecialties.delete(spec);
           else expandedSpecialties.add(spec);
           render();
+        });
+      });
+      qa('.rename-spec').forEach(function(btn){
+        btn.addEventListener('click', function(){
+          openRenameSpecialtyModal(view.personId, btn.dataset.spec);
         });
       });
       qa('.add-in-spec').forEach(function(btn){
@@ -1593,40 +1712,77 @@ var ICONS = {
   }
 
   function handlePhotoInputChange(e){
-    var file = e.target.files[0];
-    if(!file) return;
-    if(!file.type || file.type.indexOf('image/') !== 0){
-      alert('Por favor selecciona un archivo de imagen.');
+    var target = currentPhotoTarget;
+    var input = e.target;
+    var files = Array.prototype.slice.call(input.files || []);
+    if(!files.length || !target) return;
+    var photos = (target.photos || []).slice();
+    var failed = 0;
+    // De a una, para no cargar muchas fotos grandes en memoria a la vez
+    files.reduce(function(chain, file){
+      return chain.then(function(){
+        if(!file.type || file.type.indexOf('image/') !== 0){ failed++; return; }
+        return compressImage(file).then(function(dataUrl){
+          photos.push({ name: file.name, dataUrl: dataUrl });
+        }).catch(function(err){ console.error(err); failed++; });
+      });
+    }, Promise.resolve()).then(function(){
+      if(failed) alert(failed === 1 ? 'No se pudo leer 1 archivo. Revisa que sea una imagen.' : 'No se pudieron leer ' + failed + ' archivos. Revisa que sean imágenes.');
+      if(photos.length) classifyPhotos(target, photos, target.kinds || [], input);
+    });
+  }
+
+  // Pregunta el tipo de cada foto y, cuando todas lo tienen, las guarda
+  function classifyPhotos(target, photos, kinds, input){
+    if(kinds.length === photos.length){
+      finishPhotos(target, photos, kinds);
       return;
     }
-    compressImage(file).then(function(dataUrl){
-      var target = currentPhotoTarget;
-      if(target.mode === 'pending'){
-        openDocTypeChooser(dataUrl, file.name, function(type){
-          var tPerson = db.people.filter(function(p){ return p.id === target.personId; })[0];
-          target.draft.pendingDocs.push(makeDoc(file.name, dataUrl, type, tPerson, target.draft));
-          openVisitModal(target.personId, target.visitId, target.draft);
-        });
-      } else {
-        var person = db.people.filter(function(p){ return p.id === target.personId; })[0];
-        var visit = person.visits.filter(function(v){ return v.id === target.visitId; })[0];
-        if(!visit.documents) visit.documents = [];
-        openDocTypeChooser(dataUrl, file.name, function(type){
-          var newDoc = makeDoc(file.name, dataUrl, type, person, visit);
-          visit.documents.push(newDoc);
-          expandedVisits.add(visit.id);
-          if(saveDB()){
-            closeModal();
-            render();
-            // Boleta o bono: pasar directo a registrar el reembolso
-            if(isReembDoc(newDoc)) openReembolsoModal(person.id, visit.id, newDoc.id);
-          }
-        }, target.mode === 'reemb' ? ['boleta', 'bono'] : null);
+    openDocTypeChooser(photos, kinds.length, {
+      allowed: target.mode === 'reemb' ? ['boleta', 'bono'] : null,
+      onSelect: function(kind, all){
+        var next = kinds.concat(kind);
+        while(all && next.length < photos.length) next.push(kind);
+        classifyPhotos(target, photos, next, input);
+      },
+      onMore: function(){
+        currentPhotoTarget = Object.assign({}, target, { photos: photos, kinds: kinds });
+        input.value = '';
+        input.click();
+      },
+      onCancel: function(){
+        if(target.mode === 'pending') openVisitModal(target.personId, target.visitId, target.draft);
+        else closeModal();
       }
-    }).catch(function(err){
-      console.error(err);
-      alert('No se pudo procesar la imagen.');
     });
+  }
+
+  function finishPhotos(target, photos, kinds){
+    var person = db.people.filter(function(p){ return p.id === target.personId; })[0];
+    if(!person) return;
+    var pending = target.mode === 'pending';
+    var visit = pending ? target.draft : person.visits.filter(function(v){ return v.id === target.visitId; })[0];
+    if(!visit) return;
+    var docs = photos.map(function(ph, i){ return makeDoc(ph.name, ph.dataUrl, kinds[i], person, visit); });
+    if(pending){
+      target.draft.pendingDocs = target.draft.pendingDocs.concat(docs);
+      openVisitModal(target.personId, target.visitId, target.draft);
+      return;
+    }
+    var before = visit.documents || [];
+    visit.documents = before.concat(docs);
+    if(!saveDB()){
+      visit.documents = before; // no cupo: que la pantalla no muestre algo que no quedó guardado
+      closeModal();
+      render();
+      return;
+    }
+    expandedVisits.add(visit.id);
+    closeModal();
+    render();
+    // Una sola boleta o bono: pasar directo a registrar el reembolso
+    var reemb = docs.filter(isReembDoc);
+    if(reemb.length === 1) openReembolsoModal(person.id, visit.id, reemb[0].id);
   }
   photoInput.addEventListener('change', handlePhotoInputChange);
   photoInputCamera.addEventListener('change', handlePhotoInputChange);
@@ -1756,6 +1912,72 @@ var ICONS = {
   function currentOpenSpecialty(personId){
     var open = Array.from(expandedSpecialties).filter(function(s){ return visitsInSpecialty(personId, s).length > 0; });
     return open.length === 1 ? open[0] : null;
+  }
+
+  // Para comparar nombres sin fijarse en tildes ni mayúsculas
+  function normName(str){
+    return String(str || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function openRenameSpecialtyModal(personId, spec){
+    var person = db.people.filter(function(p){ return p.id === personId; })[0];
+    if(!person) return;
+    var others = db.people.filter(function(p){ return p.id !== personId && visitsInSpecialty(p.id, spec).length > 0; });
+    var names = [];
+    db.people.forEach(function(p){ p.visits.forEach(function(v){
+      var n = (v.specialty || '').trim();
+      if(n && n !== spec && names.indexOf(n) === -1) names.push(n);
+    }); });
+    modalRoot.innerHTML = '' +
+    '<div class="modal-overlay" id="modalOverlay">' +
+      '<div class="modal">' +
+        '<div class="modal-header">Corregir especialidad</div>' +
+        '<div class="modal-body">' +
+          '<label for="s-name">Nombre</label>' +
+          '<input type="text" id="s-name" list="specNames" value="' + esc(spec) + '">' +
+          '<datalist id="specNames">' + names.map(function(n){ return '<option value="' + esc(n) + '">'; }).join('') + '</datalist>' +
+          (others.length ? '<label for="s-all" style="display:flex;align-items:center;gap:8px;margin:14px 0 0;font-weight:normal;">' +
+            '<input type="checkbox" id="s-all" checked style="width:auto;">Corregir también en ' + others.map(function(p){ return esc(p.name) || 'Persona sin nombre'; }).join(', ') +
+          '</label>' : '') +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-secondary" id="modalCancel" type="button">Cancelar</button>' +
+          '<button class="btn-primary" id="modalSave" type="button">Guardar</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    bindModalShell();
+    document.getElementById('modalSave').addEventListener('click', function(){
+      var name = document.getElementById('s-name').value.trim();
+      if(!name){ alert('Escribe el nombre de la especialidad.'); return; }
+      if(name === spec){ closeModal(); return; }
+      // Si ya existe con otra tilde o mayúscula, se usa la que ya está
+      var same = names.filter(function(n){ return normName(n) === normName(name); })[0];
+      if(same && normName(same) !== normName(spec)) name = same;
+      if(visitsInSpecialty(personId, name).length && !confirm((person.name || 'Esta persona') + ' ya tiene "' + name + '". ¿Juntar los registros en esa especialidad?')) return;
+      var all = document.getElementById('s-all');
+      var targets = [person].concat(all && all.checked ? others : []);
+      var changed = [];
+      targets.forEach(function(p){ changed = changed.concat(visitsInSpecialty(p.id, spec)); });
+      var before = changed.map(function(v){ return v.specialty; });
+      var rulesBefore = db.reembRules;
+      changed.forEach(function(v){ v.specialty = name; });
+      // Conservar lo aprendido sobre la Isapre para esa especialidad
+      var oldKey = 'esp:' + spec.toLowerCase(), newKey = 'esp:' + name.toLowerCase();
+      if(rulesBefore && rulesBefore[oldKey] !== undefined && rulesBefore[newKey] === undefined){
+        db.reembRules = Object.assign({}, rulesBefore);
+        db.reembRules[newKey] = rulesBefore[oldKey];
+      }
+      if(!saveDB()){
+        changed.forEach(function(v, i){ v.specialty = before[i]; });
+        db.reembRules = rulesBefore;
+        return;
+      }
+      expandedSpecialties.delete(spec);
+      expandedSpecialties.add(name);
+      closeModal();
+      render();
+    });
   }
 
   // Registro nuevo con la especialidad ya puesta y el último doctor sugerido
@@ -1893,6 +2115,7 @@ var ICONS = {
         remedies: document.getElementById('f-remedies').value.trim(),
         wasVisit: document.getElementById('f-wasVisit').checked
       };
+      var visitBefore = isEdit ? Object.assign({}, visit) : null;
       if(isEdit){
         Object.assign(visit, data);
         if(pendingDocs.length){
@@ -1908,19 +2131,31 @@ var ICONS = {
       if(saveDB()){
         closeModal();
         render();
+      } else if(isEdit){
+        Object.assign(visit, visitBefore);
+      } else {
+        person.visits.pop();
       }
     });
   }
 
-  function openDocTypeChooser(dataUrl, filename, onSelect, allowed){
+  function openDocTypeChooser(photos, index, opts){
+    var dataUrl = photos[index].dataUrl;
+    var allowed = opts.allowed;
+    var left = photos.length - index;
     modalRoot.innerHTML = '' +
     '<div class="modal-overlay" id="modalOverlay">' +
       '<div class="modal">' +
-        '<div class="modal-header">¿Qué tipo de documento es?</div>' +
+        '<div class="modal-header">¿Qué tipo de documento es?' + (photos.length > 1 ? ' <span style="font-weight:400;font-size:.85rem;">Foto ' + (index + 1) + ' de ' + photos.length + '</span>' : '') + '</div>' +
         '<div class="modal-body">' +
           '<div style="text-align:center;margin-bottom:16px;">' +
             '<img src="' + dataUrl + '" style="max-width:100%;max-height:150px;border-radius:8px;">' +
           '</div>' +
+          '<button class="btn-secondary" id="chooserMore" type="button" style="width:100%;">' + icon('camera', 16) + ' Agregar otra foto</button>' +
+          (left > 1 ? '<label for="chooserAll" style="display:flex;align-items:center;gap:8px;margin:14px 0 0;font-weight:normal;">' +
+            '<input type="checkbox" id="chooserAll" style="width:auto;">' +
+            (index === 0 ? 'Las ' + left + ' fotos son del mismo tipo' : 'Las ' + left + ' que quedan son del mismo tipo') +
+          '</label>' : '') +
           '<label>Tipo de documento</label>' +
         '</div>' +
         '<div class="modal-actions doc-type-grid">' +
@@ -1931,6 +2166,7 @@ var ICONS = {
           '<button class="btn-secondary" id="docType-boleta:examenes" type="button">' + icon('receipt', 16) + ' Boleta exámenes</button>' +
           '<button class="btn-secondary" id="docType-boleta:otro" type="button">' + icon('receipt', 16) + ' Otra boleta</button>' +
           '<button class="btn-secondary" id="docType-bono" type="button">' + icon('banknote', 16) + ' Bono Isapre</button>' +
+          '<button class="btn-secondary" id="chooserCancel" type="button" style="flex-basis:100%;">Cancelar</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1938,9 +2174,12 @@ var ICONS = {
       var b = document.getElementById('docType-' + type);
       if(allowed && allowed.indexOf(parseKind(type).type) === -1){ b.remove(); return; }
       b.addEventListener('click', function(){
-        onSelect(type);
+        var all = document.getElementById('chooserAll');
+        opts.onSelect(type, !!(all && all.checked));
       });
     });
+    document.getElementById('chooserMore').addEventListener('click', opts.onMore);
+    document.getElementById('chooserCancel').addEventListener('click', opts.onCancel);
   }
 
   function openReembAddFlow(){
